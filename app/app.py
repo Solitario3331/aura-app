@@ -263,7 +263,8 @@ def _friendly(text: str) -> str:
 
 def _clean_env(level=None) -> dict:
     """Environment for helper programs: no settings leaking in from a parent Claude session."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "CLAUDECODE", "QWEN_MODEL"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "CLAUDECODE", "QWEN_MODEL"))
+           or k == "CLAUDE_CODE_OAUTH_TOKEN"}   # keep the built-in login key of a ready-made copy
     env.update(AURA_APP="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     env.setdefault("AGENT_DEADLINE", "540")   # a local task started by Atlas mode (do.bat) wraps up within 9 minutes
     env.pop("AGENT_THINK", None)
