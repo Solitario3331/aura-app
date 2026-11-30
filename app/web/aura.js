@@ -404,8 +404,7 @@
   function quoteReply(b) {
     var t = rawOf(b).replace(/\s+/g, " ").trim();
     if (!t) return;
-    if (t.length > 160) t = t.slice(0, 157) + "...";
-    putInInput("Re: “" + t + "”\n");
+    quoteAdd(t);
   }
   function editMessage(b) {
     if (busy) { toast("Wait for Atlas to finish first, or press Stop."); return; }
@@ -530,31 +529,53 @@
     if (!txt) { selHide(); return; }
     var r = s.getRangeAt(0), n = r.commonAncestorContainer;
     n = n.nodeType === 1 ? n : n.parentNode;
-    var bub = n && n.closest ? n.closest(".bubble") : null;
-    if (!bub || !messagesEl.contains(bub)) { selHide(); return; }
+    var bub = n && n.closest ? n.closest(".bubble, .sp-ans") : null;
+    if (!bub || !(messagesEl.contains(bub) || (sp && sp.contains(bub)))) { selHide(); return; }
     selText = txt;
-    if (!selBtn) {
-      selBtn = document.createElement("button"); selBtn.type = "button"; selBtn.className = "sel-reply";
-      selBtn.setAttribute("aria-label", "Reply to the selected text");
-      selBtn.innerHTML = ICO.reply + "<span>Reply</span>";
+    if (!selBtn) { // Quote | Ask on the side (like Claude)
+      selBtn = document.createElement("div"); selBtn.className = "sel-bar"; selBtn.setAttribute("role", "toolbar"); selBtn.setAttribute("aria-label", "Selected text");
+      selBtn.innerHTML = '<button type="button" class="sb-quote" title="Quote it in your next message">' + SP_ICO.quote + '<span>Quote</span></button>' +
+        '<i class="sb-sep" aria-hidden="true"></i><button type="button" class="sb-ask" title="Ask about it on the side, without interrupting">' + SP_ICO.ask + '<span>Ask on the side</span></button>';
       selBtn.addEventListener("mousedown", function (e) { e.preventDefault(); }); /* keep the selection alive */
-      selBtn.addEventListener("click", function () {
+      selBtn.querySelector(".sb-quote").addEventListener("click", function () {
         var t = selText; if (!t) return;
-        if (t.length > 300) t = t.slice(0, 297) + "...";
-        var d = input.value;
-        selHide();
-        try { window.getSelection().removeAllRanges(); } catch (x) { /* ignore */ }
-        putInInput("Re: “" + t + "”\n" + d);
+        selHide(); try { window.getSelection().removeAllRanges(); } catch (x) { /* ignore */ }
+        quoteAdd(t);
+      });
+      selBtn.querySelector(".sb-ask").addEventListener("click", function () {
+        var t = selText; if (!t) return;
+        selHide(); try { window.getSelection().removeAllRanges(); } catch (x) { /* ignore */ }
+        sideOpen({ quote: t });
       });
       document.body.appendChild(selBtn);
     }
-    var rect = r.getBoundingClientRect(), w = selBtn.offsetWidth || 74;
-    var top = rect.top - 38; if (top < 8) top = rect.bottom + 8;
-    var left = Math.max(8, Math.min(window.innerWidth - w - 8, rect.left + rect.width / 2 - w / 2));
+    /* above the first selected line; no room there (title bar) -> below the last line; always inside the window */
+    var rects = r.getClientRects(), first = rects[0] || r.getBoundingClientRect(), last = rects[rects.length - 1] || first;
+    var w = selBtn.offsetWidth || 220, h = selBtn.offsetHeight || 36, gap = 8;
+    var strip = parseFloat(getComputedStyle(document.body).getPropertyValue("--strip")) || 0;
+    var minTop = strip + gap, maxTop = window.innerHeight - h - gap;
+    var top = first.top - h - gap, cx = first.left + first.width / 2;
+    if (top < minTop) { top = last.bottom + gap; cx = last.left + last.width / 2; }
+    top = Math.max(minTop, Math.min(maxTop, top));
+    var left = Math.max(gap, Math.min(window.innerWidth - w - gap, cx - w / 2));
     selBtn.style.top = Math.round(top) + "px"; selBtn.style.left = Math.round(left) + "px";
   }
   document.addEventListener("mouseup", function () { setTimeout(selCheck, 0); });
   document.addEventListener("keyup", function (e) { if (e.shiftKey || e.key === "Escape") setTimeout(selCheck, 0); });
+  document.addEventListener("keydown", function (e) { // selection bar by keyboard: Esc hides it, Tab enters it, arrows move inside
+    if (!selBtn) return;
+    if (e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation();
+      selHide(); try { window.getSelection().removeAllRanges(); } catch (x) { /* ignore */ }
+      return;
+    }
+    var ae = document.activeElement, inBar = selBtn.contains(ae), bs = selBtn.querySelectorAll("button");
+    if (e.key === "Tab" && !e.shiftKey && !inBar && (!ae || ae === document.body || (ae.closest && ae.closest(".bubble, .sp-ans")))) {
+      e.preventDefault(); bs[0].focus();
+    } else if (inBar && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault(); bs[ae === bs[0] ? 1 : 0].focus();
+    }
+  }, true);
   messagesEl.addEventListener("scroll", selHide, { passive: true });
   window.addEventListener("resize", selHide);
 
@@ -571,6 +592,7 @@
     var b = document.createElement("div");
     b.className = "bubble" + (kind ? " " + kind : "");
     if (role === "assistant" && !kind) renderRich(b, text); else b.textContent = text;
+    if (role === "user" && !kind) userQuotes(b, text);
     wrap.appendChild(b);
     if (!kind) {
       var acts = document.createElement("div"); acts.className = "msg-actions";
@@ -1040,6 +1062,7 @@
     histClose(true);
     if (view) view.detach();
     currentId = id;
+    sideSwitch(id);
     messagesEl.textContent = "";
     messagesEl.classList.add("loading"); // no front-page flash while the chat loads
     stick = true;
@@ -1122,7 +1145,7 @@
     });
   }
   var SLASH_RUN = {
-    btw: function (q) { btwAsk(q); },
+    btw: function (q) { cardClose(); sideOpen({ ask: q }); },
     "new": function () { if (!api) { toast("One moment, still loading."); return; } newChat().then(freshStart); },
     mode: function (arg) {
       var id = { aura: "claude", quick: "auto", local: "qwen", polish: "polish" }[String(arg).toLowerCase()], picked = null;
@@ -1317,7 +1340,7 @@
   function freshStart() {
     cardClose(); paintGreeting();
     try { if (paneOpen()) closeBrowser(); } catch (x) { /* ignore */ }
-    pics = []; docs = []; renderThumbs();
+    pics = []; docs = []; renderThumbs(); quotes = []; renderQuotes();
     editing = false; input.value = ""; autoGrow();
     messagesEl.classList.remove("intro"); void messagesEl.offsetWidth; messagesEl.classList.add("intro");
     clearTimeout(introT); introT = setTimeout(function () { messagesEl.classList.remove("intro"); }, 1000);
@@ -1402,7 +1425,7 @@
   /* While Atlas works, look for a website it creates or changes (only while busy, no overlapping calls). */
   function watchSites(since) {
     var timer = setInterval(function () { checkSite(since); }, 4000);
-    return function () { clearInterval(timer); checkSite(since); };
+    return function () { clearInterval(timer); checkSite(since); setTimeout(function () { refreshShownSite(true); }, 1500); };
   }
 
   /* ---------- Details: a terminal-style log of what Atlas really runs (opens only when you press it) ---------- */
@@ -1643,7 +1666,8 @@
   function qCancel(q) {
     qRemove(q);
     if (q.sid === currentId && !input.value.trim()) {
-      input.value = q.raw; pics = q.pics.concat(pics); docs = q.docs.concat(docs); renderThumbs(); autoGrow(); focusInput();
+      input.value = q.raw; pics = q.pics.concat(pics); docs = q.docs.concat(docs); renderThumbs();
+      quotes = (q.quotes || []).concat(quotes); renderQuotes(); autoGrow(); focusInput();
     }
   }
   function qCancelAll(sid) { queue.slice().forEach(function (q) { if (q.sid === sid) qCancel(q); }); }
@@ -1734,6 +1758,236 @@
     refreshSessions();
   };
 
+  /* ---------- quotes (like Claude): chips above the box, sent with the next message ---------- */
+  var quotes = [];
+  function cleanQuote(t) {
+    t = String(t || "").replace(/\s+/g, " ").trim();
+    return t.length > 1500 ? t.slice(0, 1497) + "..." : t;
+  }
+  function quoteAdd(t) {
+    t = cleanQuote(t); if (!t) return;
+    if (quotes.indexOf(t) < 0) quotes.push(t);
+    if (quotes.length > 4) { quotes.shift(); toast("Up to 4 quotes per message: the oldest one was removed."); }
+    renderQuotes(); focusInput();
+  }
+  function renderQuotes() {
+    var box = $("quoteChips");
+    if (!box) {
+      box = document.createElement("div"); box.id = "quoteChips"; box.setAttribute("aria-label", "Quoted with your next message");
+      $("composerWrap").insertBefore(box, $("thumbs"));
+    }
+    box.textContent = "";
+    quotes.forEach(function (t, i) {
+      var c = document.createElement("div"); c.className = "quote-chip"; c.title = t;
+      c.innerHTML = '<span class="qc-bar" aria-hidden="true"></span><span class="qc-t"></span>' +
+        '<button type="button" class="qc-x" aria-label="Remove this quote" title="Remove">&times;</button>';
+      c.querySelector(".qc-t").textContent = t;
+      c.querySelector(".qc-x").addEventListener("click", function () { quotes.splice(i, 1); renderQuotes(); focusInput(); });
+      box.appendChild(c);
+    });
+    box.hidden = !quotes.length;
+  }
+  /* your message starts with "> quote" lines: show them as quote blocks above your words */
+  function userQuotes(b, text) {
+    if (typeof text !== "string" || text.indexOf("> ") !== 0) return;
+    var lines = text.split("\n"), qs = [], i = 0;
+    while (i < lines.length && (lines[i].indexOf("> ") === 0 || (lines[i] === "" && qs.length && i + 1 < lines.length && lines[i + 1].indexOf("> ") === 0))) {
+      if (lines[i]) qs.push(lines[i].slice(2));
+      i++;
+    }
+    while (i < lines.length && lines[i] === "") i++;
+    if (!qs.length) return;
+    var rest = lines.slice(i).join("\n");
+    b.textContent = ""; b._raw = text;
+    qs.forEach(function (q) { var d = document.createElement("div"); d.className = "u-quote"; d.textContent = q; b.appendChild(d); });
+    if (rest) { var s = document.createElement("div"); s.className = "u-rest"; s.textContent = rest; b.appendChild(s); }
+  }
+
+  /* ---------- side chat (like Claude): ask about the chat without touching it ---------- */
+  var SP_ICO = {
+    side: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/></svg>',
+    quote: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 7H6.5A1.5 1.5 0 0 0 5 8.5v3A1.5 1.5 0 0 0 6.5 13H9v1.5A2.5 2.5 0 0 1 6.5 17"/><path d="M18.5 7h-3A1.5 1.5 0 0 0 14 8.5v3a1.5 1.5 0 0 0 1.5 1.5H18v1.5a2.5 2.5 0 0 1-2.5 2.5"/></svg>',
+    ask: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18.5V6.5A2 2 0 0 1 7 4.5h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9z"/><path d="M10 9.2a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9"/><path d="M12 13.4v.1"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>',
+    main: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M11 7l-5 5 5 5"/></svg>',
+    fresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>'
+  };
+  var sideState = {}, sp = null, spSid = null, spBack = null, spHideT = 0;
+  /* gen changes on "New side chat": an answer that arrives later for the old thread is dropped */
+  function sideGet(sid) { return sideState[sid] || (sideState[sid] = { quote: "", turns: [], busy: false, draft: "", gen: 0 }); }
+  function spIn() { return sp.querySelector(".sp-in"); }
+  function sideFit() { var t = spIn(); t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; }
+  function sideCopy(text, btn) {
+    var done = function () { btn.classList.add("done"); setTimeout(function () { btn.classList.remove("done"); }, 1400); };
+    try {
+      if (typeof copyText === "function") { var p = copyText(text); if (p && p.then) p.then(done, done); else done(); return; }
+    } catch (e) { /* fall through */ }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { toast("Could not copy."); });
+  }
+  function sideBuild() {
+    sp = document.createElement("aside"); sp.id = "sidePanel"; sp.hidden = true;
+    sp.setAttribute("aria-label", "Side chat");
+    sp.innerHTML =
+      '<div class="sp-head"><span class="sp-ic" aria-hidden="true">' + SP_ICO.side + '</span>' +
+      '<div class="sp-title"><b>Side chat</b><small>Atlas keeps working. Nothing here goes into the chat.</small></div>' +
+      '<button type="button" class="sp-btn sp-new" title="New side chat" aria-label="New side chat">' + SP_ICO.fresh + '</button>' +
+      '<button type="button" class="sp-btn sp-close" title="Close (Esc)" aria-label="Close side chat">&times;</button></div>' +
+      '<div class="sp-body" role="log" aria-live="polite"></div>' +
+      '<div class="sp-foot"><div class="sp-qslot"></div>' +
+      '<div class="sp-box"><textarea class="sp-in" rows="1" placeholder="Ask a side question..." aria-label="Side question"></textarea>' +
+      '<div class="sp-row"><button type="button" class="sp-main" title="Send it to the main chat instead (Ctrl+Enter)">' + SP_ICO.main + '<span>Send to main chat</span></button>' +
+      '<button type="button" class="sp-send" title="Ask on the side (Enter)" aria-label="Ask on the side">' + SP_ICO.send + '</button></div></div></div>';
+    document.body.appendChild(sp);
+    sp.querySelector(".sp-body").addEventListener("scroll", selHide, { passive: true });
+    sp.querySelector(".sp-close").addEventListener("click", sideClose);
+    sp.querySelector(".sp-new").addEventListener("click", function () { // works even while an answer is coming (it is dropped)
+      var st = sideGet(spSid);
+      st.gen++; st.busy = false; st.turns = []; st.quote = ""; st.draft = ""; spIn().value = ""; sideFit(); sideRender(true); spIn().focus();
+    });
+    sp.querySelector(".sp-send").addEventListener("click", sideAsk);
+    sp.querySelector(".sp-main").addEventListener("click", sideToMain);
+    var t = spIn();
+    t.addEventListener("input", function () { sideFit(); sideGet(spSid).draft = t.value; });
+    t.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || e.isComposing) return;
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); sideToMain(); }
+      else if (!e.shiftKey) { e.preventDefault(); sideAsk(); }
+    });
+    sp.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); sideClose(); } });
+  }
+  function sideRender(stick) { // stick: jump to the newest turn; otherwise only if you were already at the bottom
+    if (!sp || spSid == null) return;
+    var st = sideGet(spSid), body = sp.querySelector(".sp-body");
+    var oldTop = body.scrollTop, atEnd = body.scrollHeight - oldTop - body.clientHeight < 48;
+    body.textContent = "";
+    if (!st.turns.length) {
+      var em = document.createElement("div"); em.className = "sp-empty";
+      em.innerHTML = '<span class="sp-eic" aria-hidden="true">' + SP_ICO.ask + '</span><b>Ask without interrupting</b>' +
+        '<small>Questions here are answered on the side. The main chat and any running work stay untouched. ' +
+        'Tip: select text in a message and press “Ask on the side”.</small>';
+      body.appendChild(em);
+    }
+    st.turns.forEach(function (turn) {
+      var tw = document.createElement("div"); tw.className = "sp-turn";
+      if (turn.quote) { var qt = document.createElement("div"); qt.className = "sp-qt"; qt.textContent = turn.quote; tw.appendChild(qt); }
+      var q = document.createElement("div"); q.className = "sp-q"; q.textContent = turn.q; tw.appendChild(q);
+      var a = document.createElement("div"); a.className = "sp-ans";
+      if (turn.a == null) { a.classList.add("wait"); a.innerHTML = '<span class="sp-dots" role="img" aria-label="Thinking"><i></i><i></i><i></i></span>'; }
+      else if (turn.err) {
+        a.classList.add("err"); a.textContent = turn.err;
+        var rt = document.createElement("button"); rt.type = "button"; rt.className = "sp-act sp-retry"; rt.textContent = "Try again";
+        rt.addEventListener("click", function () { // re-ask the same question; your draft and quote stay as they are
+          if (st.busy) { toast("One moment, the side answer is still coming."); return; }
+          var at = st.turns.indexOf(turn); if (at >= 0) st.turns.splice(at, 1);
+          sideRun(spSid, turn.q, turn.quote);
+        });
+        tw.appendChild(a); tw.appendChild(rt); body.appendChild(tw); return;
+      } else renderRich(a, turn.a);
+      tw.appendChild(a);
+      if (turn.a != null && !turn.err) {
+        var acts = document.createElement("div"); acts.className = "sp-acts";
+        var cp = document.createElement("button"); cp.type = "button"; cp.className = "sp-act"; cp.innerHTML = SP_ICO.copy + "<span>Copy</span>";
+        cp.addEventListener("click", function () { sideCopy(turn.a, cp); });
+        var tm = document.createElement("button"); tm.type = "button"; tm.className = "sp-act"; tm.innerHTML = SP_ICO.main + "<span>Add to main chat</span>";
+        tm.title = "Quote this answer in your next message to the main chat";
+        tm.addEventListener("click", function () { quoteAdd(turn.a); toast("Added to your message as a quote."); });
+        acts.appendChild(cp); acts.appendChild(tm); tw.appendChild(acts);
+      }
+      body.appendChild(tw);
+    });
+    var slot = sp.querySelector(".sp-qslot"); slot.textContent = "";
+    if (st.quote) {
+      var c = document.createElement("div"); c.className = "quote-chip sp-chip"; c.title = st.quote;
+      c.innerHTML = '<span class="qc-bar" aria-hidden="true"></span><span class="qc-t"></span><button type="button" class="qc-x" aria-label="Remove this quote" title="Remove">&times;</button>';
+      c.querySelector(".qc-t").textContent = st.quote;
+      c.querySelector(".qc-x").addEventListener("click", function () { st.quote = ""; sideRender(); spIn().focus(); });
+      slot.appendChild(c);
+    }
+    sp.querySelector(".sp-send").disabled = st.busy;
+    body.setAttribute("aria-busy", st.busy ? "true" : "false"); // screen readers read the answer once it is complete
+    spIn().placeholder = st.quote ? "Ask about the quote..." : (st.turns.length ? "Ask a follow-up..." : "Ask a side question...");
+    body.scrollTop = (stick || atEnd) ? body.scrollHeight : oldTop;
+  }
+  function sideOpen(opts) {
+    opts = opts || {};
+    if (!currentId) { toast("One moment, the chat is still loading."); return; }
+    if (!sp) sideBuild();
+    var ae = document.activeElement; // focus goes back here on close
+    if (!sp.classList.contains("open") && ae && ae !== document.body && !sp.contains(ae)) spBack = ae;
+    if (spSid !== currentId) { if (spSid != null) sideGet(spSid).draft = spIn().value; spSid = currentId; spIn().value = sideGet(spSid).draft || ""; }
+    var st = sideGet(spSid);
+    if (opts.quote) st.quote = cleanQuote(opts.quote);
+    clearTimeout(spHideT); // a close that is still animating must not hide the panel again
+    sp.hidden = false; document.body.classList.add("side-open");
+    requestAnimationFrame(function () { if (sp && !sp.hidden) sp.classList.add("open"); });
+    sideRender(true); sideFit();
+    if (opts.ask) sideRun(spSid, String(opts.ask).trim(), st.quote); // /btw: your draft in the box stays
+    spIn().focus();
+  }
+  function sideClose() {
+    if (!sp || sp.hidden) return;
+    sideGet(spSid).draft = spIn().value;
+    var back = spBack; spBack = null;
+    sp.classList.remove("open"); document.body.classList.remove("side-open");
+    clearTimeout(spHideT);
+    spHideT = setTimeout(function () { if (sp && !sp.classList.contains("open")) sp.hidden = true; }, 240);
+    if (back && back !== input && document.contains(back) && back.offsetParent !== null && !back.disabled) back.focus(); else focusInput();
+  }
+  function sideSwitch(id) { // another chat opened: the panel shows that chat's side chat
+    if (!sp || sp.hidden || spSid === id) return;
+    sideGet(spSid).draft = spIn().value; spSid = id; spIn().value = sideGet(id).draft || ""; sideFit(); sideRender(true);
+  }
+  function sideAsk() {
+    if (!sp || spSid == null) return;
+    var st = sideGet(spSid), inp = spIn(), q = inp.value.trim();
+    if (!q) { inp.focus(); return; }
+    if (st.busy) { toast("One moment, the side answer is still coming."); return; }
+    if (!api || !api.side_ask) { toast("One moment, still loading."); return; }
+    st.draft = ""; inp.value = ""; sideFit();
+    sideRun(spSid, q, st.quote);
+  }
+  /* ask on the side for chat `sid`; the answer always lands in that chat's thread, even if you switch chats meanwhile */
+  function sideRun(sid, q, quote) {
+    var st = sideGet(sid);
+    if (!q) return;
+    if (st.busy) { toast("One moment, the side answer is still coming."); return; }
+    if (!api || !api.side_ask) { toast("One moment, still loading."); return; }
+    var hist = st.turns.filter(function (t) { return t.a && !t.err; }).map(function (t) {
+      return { q: (t.quote ? "About “" + t.quote + "”: " : "") + t.q, a: t.a };
+    });
+    var turn = { q: q, quote: quote || "", a: null }, gen = st.gen;
+    st.turns.push(turn); if (st.quote === turn.quote) st.quote = ""; st.busy = true;
+    if (sp && spSid === sid) sideRender(true);
+    api.side_ask(sid, q, turn.quote, hist).then(function (r) {
+      if (r && r.ok) turn.a = r.text || "No answer.";
+      else { turn.a = ""; turn.err = (r && r.error) || "Could not answer right now."; }
+    }).catch(function () { turn.a = ""; turn.err = "Could not answer right now."; }).then(function () {
+      if (st.gen !== gen) return; // you started a new side chat meanwhile
+      st.busy = false;
+      if (sp && !sp.hidden && spSid === sid) sideRender();
+      else if (sid === currentId) toast(turn.err ? "The side question failed. Press Ctrl+J to try again." : "Side answer ready. Press Ctrl+J to see it.");
+    });
+  }
+  function sideToMain() {
+    if (!sp || spSid == null) return;
+    var st = sideGet(spSid), inp = spIn(), q = inp.value.trim();
+    if (!q && !st.quote) { inp.focus(); return; }
+    if (spSid !== currentId) { toast("Open that chat first."); return; }
+    if (st.quote) quoteAdd(st.quote);
+    st.quote = ""; st.draft = ""; inp.value = ""; sideFit(); sideRender();
+    if (!q) { focusInput(); return; }
+    /* send() queues it if the main chat is busy; whatever you were typing in the main box is kept */
+    var keep = input.value, keepEdit = editing;
+    editing = false; input.value = q; autoGrow(); send();
+    if (keep.trim() && !input.value) { input.value = keep; editing = keepEdit; autoGrow(); }
+  }
+  document.addEventListener("keydown", function (e) { // Ctrl+J opens / closes the side chat
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "j" || e.key === "J")) {
+      e.preventDefault(); if (sp && !sp.hidden) sideClose(); else sideOpen();
+    }
+  });
+
   function send() {
     var text = input.value.trim();
     if (text.charAt(0) === "/" && slashRun(text)) return; // a slash command, not a message
@@ -1746,13 +2000,18 @@
     if (editing) { editing = false; if (text) { text = "(edited) " + text; shown = text; } }
     if (images.length && mode === "polish") { toast("Pictures work in Atlas, Quick and Local modes."); return; }
     pics = []; docs = []; renderThumbs();
+    var rawQuotes = quotes.slice(); quotes = []; renderQuotes();
     input.value = "";
     autoGrow();
     if (files.length) {
       shown = (shown + "\nAttached: " + files.map(function (f) { return f.name; }).join(", ")).trim();
       text = (text + "\n\n[Attached files. Read them from these paths:\n" + files.map(function (f) { return f.path; }).join("\n") + "]").trim();
     }
-    var q = { sid: currentId, mode: mode, text: text, shown: shown, images: images, raw: raw, pics: rawPics, docs: rawDocs };
+    if (rawQuotes.length) { // quoted parts go first, as "> ..." lines (shown as quote blocks)
+      var qtxt = rawQuotes.map(function (t) { return "> " + t; }).join("\n");
+      text = (qtxt + "\n\n" + text).trim(); shown = (qtxt + "\n\n" + shown).trim();
+    }
+    var q = { sid: currentId, mode: mode, text: text, shown: shown, images: images, raw: raw, pics: rawPics, docs: rawDocs, quotes: rawQuotes };
     var sid = currentId, waiting = busy || sendChecking[sid] || queue.some(function (x) { return x.sid === sid; });
     if (waiting) { qAdd(q, null); return; } // the chat is working: hold the message until it is finished
     sendChecking[sid] = true;
@@ -1822,6 +2081,7 @@
     $("pillHint").textContent = MODES[0].tip;
   }
   function setMode(m) {
+    if (window.atlasCloud && m && m.id !== "claude") { toast("This copy of Atlas has only the Atlas mode."); return; }
     mode = m.id; paintThink();
     Array.prototype.forEach.call($("pills").children, function (c) {
       var on = c.dataset.id === mode;
@@ -2084,8 +2344,17 @@
     if (!api) { toast("One moment, still loading."); return; }
     api.normalize_url(t).then(function (u) { if (u) navigate(u); else toast("That address doesn't look right."); }).catch(noop);
   }
+  function siteVer(r) { return r ? (r.stamp || r.mtime) : 0; }
+  var settleTimer = null;
   function showSite(r, force) {
-    if (!force && lastSite && lastSite.path === r.path && lastSite.mtime === r.mtime && paneOpen()) return;
+    if (!force && lastSite && lastSite.path === r.path && siteVer(lastSite) === siteVer(r) && paneOpen()) return;
+    if (!force && r.settled === false && api) { // files are still being written: wait until they stop, then show
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(function () {
+        api.site_stamp(r.path).then(function (s) { if (s) { r.stamp = s.stamp; r.settled = s.settled; } showSite(r); }).catch(noop);
+      }, 900);
+      return;
+    }
     var same = lastSite && lastSite.path === r.path;
     lastSite = r;
     if (currentId && api && r.path) api.remember_site(currentId, r.path).catch(noop);
@@ -2190,12 +2459,17 @@
     }
   }
   buildSiteBar();
-  setInterval(function () { /* only reloads THIS site, and only when its file really changed */
-    if (!autoReload || !api || !paneOpen() || !showingSite() || document.hidden || siteCheckBusy) return;
-    api.site_check(lastSite.mtime + 0.001).then(function (r) {
-      if (r && r.found && lastSite && r.path === lastSite.path && r.mtime !== lastSite.mtime) showSite(r);
+  function refreshShownSite(always) { /* reloads THIS site when any of its files (html/css/js/pictures) changed */
+    if ((!autoReload && !always) || !api || !paneOpen() || !showingSite() || document.hidden) return;
+    var cur = lastSite;
+    api.site_stamp(cur.path).then(function (s) {
+      if (!s || !s.stamp || lastSite !== cur || s.stamp === siteVer(cur)) return;
+      var r = {}; for (var k in cur) r[k] = cur[k];
+      r.stamp = s.stamp; r.settled = s.settled;
+      showSite(r);
     }).catch(noop);
-  }, 3000);
+  }
+  setInterval(function () { if (!siteCheckBusy) refreshShownSite(false); }, 2000);
 
   $("pvBack").addEventListener("click", function () { if (hpos > 0) { hpos--; navigate(hist[hpos], false); } });
   $("pvFwd").addEventListener("click", function () { if (hpos < hist.length - 1) { hpos++; navigate(hist[hpos], false); } });
@@ -2671,6 +2945,7 @@
       ["View", [
         ["Show or hide chats", "Ctrl+B", function () { $("sbToggle").click(); }],
         ["Show or hide preview", "", function () { var t = $("paneToggle"); if (t) t.click(); }],
+        ["Side chat", "Ctrl+J", function () { if (sp && !sp.hidden) sideClose(); else sideOpen(); }],
         ["-"],
         ["Zoom in", "Ctrl+=", function () { zoomBy(1); }],
         ["Zoom out", "Ctrl+-", function () { zoomBy(-1); }],
@@ -2879,6 +3154,13 @@
     if (started || !window.pywebview || !window.pywebview.api) return;
     started = true;
     api = window.pywebview.api;
+    if (api.cloud_only) api.cloud_only().then(function (c) { // this PC has no local helper: Atlas mode only
+      if (!c) return;
+      window.atlasCloud = true;
+      MODES = MODES.filter(function (m) { return m.id === "claude"; });
+      $("pills").innerHTML = ""; mode = "claude"; buildPills(); setMode(MODES[0]);
+      document.body.classList.add("cloud-only");
+    }).catch(noop);
     try { requestAnimationFrame(function () { setTimeout(function () { try { api.win_ready(); } catch (e) { /* ignore */ } }, 60); }); } catch (e) { /* ignore */ }
     api.get_version().then(function (v) { $("version").textContent = "v" + v; }).catch(noop);
     refreshSessions().then(function () {

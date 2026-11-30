@@ -166,6 +166,17 @@ AURA_PERSONA = " ".join((
     "unless the user asks for a link.",
 ))
 
+CLOUD_ONLY = (Path(__file__).resolve().parent.parent / "cloud_only.txt").exists()   # no local helper on this PC
+if CLOUD_ONLY:   # Sonnet does all the work itself: drop every instruction that hands work to the local helper
+    _parts = [s for s in AURA_PERSONA.replace("\n", "\u0001").split(". ")]
+    AURA_PERSONA = ". ".join(s for s in _parts if "do.bat" not in s and "CLAUDE.md" not in s
+                             and "--see-aura" not in s).replace("\u0001", "\n")
+    AURA_PERSONA += (" There is NO local helper on this PC: do all work yourself with your own tools (read, write and edit"
+                     " files, run commands, search the web). You cannot make pictures, watch videos or click around the"
+                     " screen here; if asked, say plainly that this copy of Atlas cannot do that. To build a website, write"
+                     " its files into a folder under the user's Desktop or Documents; Atlas shows it in its preview pane"
+                     " by itself (never open it in a browser).")
+
 AURA_ALLOWED = [
     "Read", "Glob", "Grep", "WebSearch", "WebFetch",
     "Bash(do.bat:*)", "Bash(./do.bat:*)", "Bash(cmd.exe /c do.bat:*)",
@@ -357,7 +368,7 @@ def _local_version() -> str:
     return _read_text(ROOT / "VERSION") or "0.1.0"
 
 
-LOCAL_ONLY = ("update.json", "theme.txt", "ollama_url.txt")   # per-PC files an update must never overwrite
+LOCAL_ONLY = ("update.json", "theme.txt", "ollama_url.txt", "cloud_only.txt", "claude_token.txt")   # per-PC files an update must never overwrite
 DEFAULT_UPDATE = {"repo":"Solitario3331/aura-app", "branch": "main", "token": ""}
 
 
@@ -669,6 +680,33 @@ class _PreviewHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def _site_stamp(folder, max_depth=3, limit=3000) -> float:
+    """Newest modification time of any file in a website folder (skips hidden and package folders)."""
+    best, seen = 0.0, 0
+    stack = [(folder, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            entries = list(os.scandir(cur))
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith(".") or e.name.lower() in SITE_SKIP:
+                continue
+            seen += 1
+            if seen > limit:
+                return best
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if depth < max_depth:
+                        stack.append((e.path, depth + 1))
+                else:
+                    best = max(best, e.stat().st_mtime)
+            except OSError:
+                pass
+    return best
+
+
 _MEDIA_FILES: dict = {}
 _MEDIA_SRV: dict = {}
 
@@ -908,6 +946,8 @@ def _persona() -> str:
             " --remind = only show a reminder; without it the task text is run by the free local helper (add --atlas"
             " for tasks that need you). `list` and `remove <id>` also work. Tell the user in one line what you scheduled;"
             " it runs while the app is open and they can see or change it in Settings > Scheduled.")
+    if CLOUD_ONLY:
+        out += " On this PC always add --atlas to scheduled tasks (there is no local helper)."
     if known:
         out += " WHAT YOU REMEMBER ABOUT THE USER (use it naturally, do not list it unless asked):\n" + known
     return out
@@ -1196,7 +1236,7 @@ class Api:
         with _STORE:
             sid = chat_store.new_session(CHATS_DIR)
             chat_store.set_project(CHATS_DIR, sid, "Scheduled")
-        if it.get("mode") == "claude":
+        if it.get("mode") == "claude" or CLOUD_ONLY:
             r = self.chat_send(sid, text, mode="claude")
         else:
             r = self.job_start(sid, text, "local")
@@ -1830,7 +1870,22 @@ class Api:
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
                 self._servers[folder] = srv
         url = "http://127.0.0.1:%d/%s" % (srv.server_address[1], urllib.parse.quote(p.name))
-        return {"url": url, "name": p.name, "path": str(p), "mtime": p.stat().st_mtime}
+        stamp = _site_stamp(folder)
+        return {"url": url, "name": p.name, "path": str(p), "mtime": p.stat().st_mtime,
+                "stamp": stamp, "settled": time.time() - stamp > 1.2}
+
+    def cloud_only(self) -> bool:
+        """True on a PC without the local helper: the page then shows only the Atlas mode."""
+        return CLOUD_ONLY
+
+    def site_stamp(self, path) -> dict:
+        """Newest change time of ANY file of this site (html, css, js, pictures), and whether writing has stopped."""
+        try:
+            stamp = _site_stamp(str(Path(path).parent))
+            return {"stamp": stamp, "settled": time.time() - stamp > 1.2}
+        except Exception as exc:
+            _log("site_stamp failed: " + repr(exc))
+            return {"stamp": 0, "settled": True}
 
     def open_external(self, path) -> dict:
         """Open the website file in the normal browser."""
@@ -2059,7 +2114,7 @@ class Api:
         _store_add(sid, "user", _user_line(text, images))
         if context and text.strip() and not images:  # with a picture, earlier answers must not get in the way
             text = context + "New request from the user: " + text
-        return text, images, (mode if mode in MODES else "claude")
+        return text, images, ("claude" if CLOUD_ONLY or mode not in MODES else mode)
 
     def _answer(self, sid, text, mode, images, job):
         """Do the work for one message. Returns (reply, who); who == "App" means a failure message."""
@@ -2486,6 +2541,8 @@ class Api:
             files, self._upd_files = self._upd_files, None
             if not files:
                 return {"ok": False, "status": "Nothing was downloaded yet. Please press Retry."}
+            if CLOUD_ONLY:   # this copy keeps its own instructions (no local helper) and never gets the Qwen tools
+                files = {k: v for k, v in files.items() if k not in ("CLAUDE.md", "do.bat", "polish.bat")}
             written = updater.apply_update(files, ROOT)
             if "requirements.txt" in written:
                 try:
@@ -2623,6 +2680,40 @@ class Api:
             return {"ok": True, "text": reply}
         except Exception as exc:
             _log("btw failed: " + repr(exc))
+            return {"ok": False, "error": TRY_AGAIN}
+
+    def side_ask(self, sid, question, quote="", history=None) -> dict:
+        """The side chat (like Claude's): a question about the chat (or a quoted part of it), answered by the fast
+        model WITHOUT touching the chat: nothing is saved, nothing is changed, work in progress keeps running.
+        history = earlier side turns [{"q": .., "a": ..}] so follow-up questions make sense."""
+        q = str(question or "").strip()[:4000]
+        if not q:
+            return {"ok": False, "error": "Type a question first."}
+        try:
+            quote = str(quote or "").strip()[:4000]
+            turns = []
+            for t in (history if isinstance(history, list) else [])[-8:]:
+                if isinstance(t, dict) and t.get("q") and t.get("a"):
+                    turns.append("User: " + str(t["q"])[:2000] + "\nYou: " + str(t["a"])[:3000])
+            context = _history(str(sid)) if str(sid).isalnum() else ""
+            prompt = ("SIDE CHAT. You are Atlas answering a side question in a small panel next to the main chat. "
+                      "Answer clearly and briefly (short paragraphs or a short list), in the language of the question. "
+                      "Do not run any command, do not change any file and do not start any work; if the question "
+                      "needs real work, say in one line that it can be sent to the main chat. "
+                      "Never mention this panel, tools or how you work.\n\n"
+                      + (("The main chat so far (background only):\n" + context + "\n\n") if context else "")
+                      + (("The user highlighted this part and is asking about it:\n\"\"\"\n" + quote + "\n\"\"\"\n\n") if quote else "")
+                      + (("Earlier in this side chat:\n" + "\n\n".join(turns) + "\n\n") if turns else "")
+                      + "Side question: " + q)
+            reply = run_claude(prompt, QUICK_MODEL, ["--disallowedTools", "Bash", "PowerShell", "Write", "Edit",
+                                                    "MultiEdit", "NotebookEdit"], 180, None, "off")
+            if reply is None:
+                return {"ok": False, "error": NOT_SET_UP}
+            if reply in (TRY_AGAIN, NOT_SIGNED_IN) or reply.startswith("Atlas took too long"):
+                return {"ok": False, "error": reply}
+            return {"ok": True, "text": reply.strip() or "No answer."}
+        except Exception as exc:
+            _log("side_ask failed: " + repr(exc))
             return {"ok": False, "error": TRY_AGAIN}
 
     def set_think(self, level) -> dict:
@@ -2989,10 +3080,14 @@ class Api:
             # Pictures cost many tokens, so the free local assistant can read them too (do.bat --image).
             _prune_old_pictures()
             paths = _save_pictures(images, PICS_DIR)
-            text = ("The user attached " + str(len(paths)) + " picture(s); you can see them directly. Qwen can also read"
-                    " them for free if you want a second look or a detailed description: run do.bat"
-                    " \"<your question about it>\" --image <path> (saved at: " + "; ".join(paths) + ").\n\n"
-                    + (text or "What is in the picture?"))
+            if CLOUD_ONLY:
+                text = ("The user attached " + str(len(paths)) + " picture(s); you can see them directly (saved at: "
+                        + "; ".join(paths) + ").\n\n" + (text or "What is in the picture?"))
+            else:
+                text = ("The user attached " + str(len(paths)) + " picture(s); you can see them directly. Qwen can also read"
+                        " them for free if you want a second look or a detailed description: run do.bat"
+                        " \"<your question about it>\" --image <path> (saved at: " + "; ".join(paths) + ").\n\n"
+                        + (text or "What is in the picture?"))
         if carried:
             text = ("Summary of this chat so far (Qwen wrote it to save tokens; treat it as your memory):\n" + carried
                     + "\n\nNow the user says:\n" + text)
@@ -3020,7 +3115,7 @@ class Api:
                 _log("could not save user message: " + repr(exc))
             st = None
             for attempt in (1, 2):  # one automatic retry: if the process died, start a fresh one
-                st = self._claude_proc(sid, "auto" if mode == "auto" else "claude")
+                st = self._claude_proc(sid, "auto" if mode == "auto" and not CLOUD_ONLY else "claude")
                 if st is None:
                     self._save_answer(sid, NOT_SET_UP, "App")
                     return {"ok": False, "error": NOT_SET_UP}
@@ -4023,7 +4118,7 @@ def _install_extras() -> None:
     """Quietly install the packages newer features need (once a day at most, only into this app's own .venv): the video
     packages, the graphics-card speech libraries on PCs with an NVIDIA card, and a weekly yt-dlp refresh (sites change)."""
     try:
-        if Path(CHILD_PY).parent.parent.name != ".venv":
+        if Path(CHILD_PY).parent.parent.name != ".venv" or CLOUD_ONLY:   # cloud copy: no video/voice parts (GBs)
             return
         time.sleep(EXTRAS_DELAY)   # let the window open first: this check is heavy and nothing waits for it
         wanted = list(EXTRA_PACKAGES) + (list(GPU_PACKAGES) if shutil.which("nvidia-smi") else [])
@@ -4047,6 +4142,21 @@ def _install_extras() -> None:
             _log("yt-dlp refresh " + ("ok" if code == 0 else "failed: " + (err.strip().splitlines() or ["?"])[-1][:200]))
     except Exception as exc:
         _log("extras failed: " + repr(exc))
+
+
+def _use_bundled_claude() -> None:
+    """A ready-made copy (test PC) can carry Claude itself in bin/claude.exe and a login key in claude_token.txt
+    (made with `claude setup-token`), so nothing has to be installed or signed in there."""
+    try:
+        if (ROOT / "bin" / "claude.exe").exists():
+            os.environ["PATH"] = str(ROOT / "bin") + os.pathsep + os.environ.get("PATH", "")
+        tok = ROOT / "claude_token.txt"
+        if tok.exists() and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            key = tok.read_text(encoding="utf-8-sig").strip()
+            if key:
+                os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = key
+    except Exception as exc:
+        _log("bundled claude setup failed: " + repr(exc))
 
 
 def _read_ollama_url() -> None:
@@ -4221,6 +4331,7 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(_app_id())  # before any window exists
     except Exception:
         pass
+    _use_bundled_claude()
     for folder in (CHATS_DIR, LOG_FILE.parent):  # a fresh install has neither
         try:
             folder.mkdir(parents=True, exist_ok=True)
