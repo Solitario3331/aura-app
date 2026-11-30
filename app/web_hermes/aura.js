@@ -498,6 +498,7 @@
   /* ---------- message actions: copy, reply (quote), edit (your messages), try again (last answer) ---------- */
   var editing = false;
   var ICO = {
+    speak: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>',
     ok: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     reply: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6L4 12l6 6"/><path d="M4 12h9a7 7 0 0 1 7 7"/></svg>',
@@ -535,7 +536,30 @@
     send();
     input.value = draft; autoGrow();
   }
+  /* ---- Voice: read answers aloud (Windows voices) ---- */
+  var speakingEl = null;
+  function speakPlain(text) {
+    return String(text || "").replace(/```[\s\S]*?```/g, " (code) ").replace(/`([^`]*)`/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/[#*_>~|]+/g, " ").replace(/https?:\/\/\S+/g, "a link").replace(/\s+/g, " ").trim();
+  }
+  function speakStop() {
+    try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    if (speakingEl) speakingEl.classList.remove("speaking");
+    speakingEl = null;
+  }
+  function speakText(text, btn) {
+    if (!window.speechSynthesis) { toast("Reading aloud is not available on this PC."); return; }
+    var was = speakingEl === btn && btn;
+    speakStop();
+    if (was) return; // pressing the same speaker again stops it
+    var u = new SpeechSynthesisUtterance(speakPlain(text).slice(0, 8000));
+    u.rate = 1.03;
+    if (btn) { speakingEl = btn; btn.classList.add("speaking"); }
+    u.onend = u.onerror = function () { if (speakingEl === btn) speakStop(); };
+    window.speechSynthesis.speak(u);
+  }
   function extraActions(acts, b, role) {
+    if (role !== "user") { var sp = actBtn("speak", "Read aloud", ICO.speak, function () { speakText(rawOf(b), sp); }); acts.appendChild(sp); }
     acts.appendChild(actBtn("reply", "Reply to this message", ICO.reply, function () { quoteReply(b); }));
     if (role === "user") acts.appendChild(actBtn("edit", "Edit and send again", ICO.edit, function () { editMessage(b); }));
     else acts.appendChild(actBtn("regen", "Try again (another answer)", ICO.redo, tryAgain));
@@ -832,7 +856,7 @@
   function paintBusy() {
     busy = !!(currentId && running[currentId]);
     var mine = !!(busy && view && view.sid === currentId);
-    sendBtn.disabled = busy;
+    sendBtn.disabled = false; // while busy, Send queues the message
     stopFn = mine ? view.stop : null;
     document.body.classList.toggle("can-stop", mine);
     document.body.classList.toggle("busy", busy);
@@ -963,7 +987,13 @@
   function histRender() {
     if (!hvw) return;
     var q = hvw.q.value.trim().toLowerCase(), list = hvw.list;
-    var rows = sessions.filter(function (s) { return !q || (s.title || "").toLowerCase().indexOf(q) >= 0; });
+    var hits = (hvw.hitsQ === q && hvw.hits) || {};
+    projPaint();
+    var pf = projFilter;
+    var rows = sessions.filter(function (s) {
+      if (pf === NOPROJ ? s.project : (pf && s.project !== pf)) return false;
+      return !q || (s.title || "").toLowerCase().indexOf(q) >= 0 || hits[s.id];
+    });
     hvw.count.textContent = q ? rows.length + " of " + sessions.length + " chats" : sessions.length + (sessions.length === 1 ? " chat" : " chats");
     list.textContent = "";
     if (!rows.length) {
@@ -987,8 +1017,15 @@
       var tm = document.createElement("span"); tm.className = "hv-time";
       tm.textContent = ms ? "Last message " + ago(ms) : "";
       main.appendChild(t); main.appendChild(tm);
+      if (s.project) { var tg = document.createElement("span"); tg.className = "hv-tag"; tg.textContent = s.project; main.appendChild(tg); }
+      if (q && hits[s.id]) { var sn = document.createElement("span"); sn.className = "hv-snip"; sn.textContent = hits[s.id]; main.appendChild(sn); }
       r.appendChild(main);
       if (running[s.id]) { var dot = document.createElement("i"); dot.className = "hv-dot"; dot.title = "Atlas is working on this chat"; r.appendChild(dot); }
+      var mv = document.createElement("button"); mv.type = "button"; mv.className = "hv-mv"; mv.title = "Move to a project";
+      mv.setAttribute("aria-label", "Move " + title + " to a project");
+      mv.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+      mv.addEventListener("click", function (ev) { ev.stopPropagation(); askProject(s.id, s.project); });
+      r.appendChild(mv);
       var del = document.createElement("button"); del.type = "button"; del.className = "hv-del"; del.textContent = "×";
       del.title = "Delete chat"; del.setAttribute("aria-label", "Delete chat " + title);
       del.addEventListener("click", function (ev) { ev.stopPropagation(); deleteChat(s); });
@@ -999,6 +1036,46 @@
       list.appendChild(r);
     });
   }
+  var NOPROJ = "\u0000none", projFilter = "";
+  function projNames() {
+    var seen = {};
+    sessions.forEach(function (s) { if (s.project) seen[s.project] = 1; });
+    return Object.keys(seen).sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; });
+  }
+  function projPaint() { // the project filter on the history page
+    if (!hvw || !hvw.pf) return;
+    var names = projNames(), sel = hvw.pf;
+    if (projFilter && projFilter !== NOPROJ && names.indexOf(projFilter) < 0) projFilter = "";
+    sel.textContent = "";
+    [["", "All chats"]].concat(names.map(function (n) { return [n, "Project: " + n]; }), names.length ? [[NOPROJ, "No project"]] : [])
+      .forEach(function (o) { var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; sel.appendChild(op); });
+    sel.value = projFilter;
+    sel.hidden = !names.length;
+  }
+  function askProject(sid, cur) {
+    if (!api || !sid) return;
+    var names = projNames();
+    var v = window.prompt("Project name for this chat" + (names.length ? " (yours: " + names.join(", ") + ")" : "") +
+      ". Leave empty to take it out of its project.", cur || "");
+    if (v === null) return;
+    api.set_project(sid, v).then(function (r) {
+      toast(r && r.ok ? (r.name ? "Moved to project " + r.name + "." : "Taken out of its project.") : "Could not change the project.");
+      refreshSessions();
+    }).catch(function () { toast("Could not change the project."); });
+  }
+  function histSearch() { // titles filter at once; message text is searched by the app a moment later
+    if (!hvw) return;
+    var q = hvw.q.value.trim().toLowerCase();
+    clearTimeout(hvw.st);
+    histRender();
+    if (!q || !api || !api.search_chats) return;
+    hvw.st = setTimeout(function () {
+      api.search_chats(q).then(function (r) {
+        if (!hvw || hvw.q.value.trim().toLowerCase() !== q) return;
+        hvw.hits = r || {}; hvw.hitsQ = q; histRender();
+      }).catch(function () { /* titles only */ });
+    }, 180);
+  }
   function histOpen() {
     if (hvw) { hvw.q.focus(); return; }
     var main = $("main"); if (!main) return;
@@ -1007,12 +1084,19 @@
       '<button type="button" class="hv-x" aria-label="Close history" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
       '<label class="hv-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>' +
       '<input class="hv-q" type="text" placeholder="Search your chats..." spellcheck="false" autocomplete="off" aria-label="Search your chats"></label>' +
-      '<div class="hv-count" role="status"></div><div class="hv-list"></div></div>';
+      '<div class="hv-bar"><button type="button" class="set-btn hv-gal">Pictures</button><select class="hv-proj" aria-label="Show project"></select><div class="hv-count" role="status"></div></div><div class="hv-list"></div></div>';
     main.appendChild(el);
-    hvw = { el: el, q: el.querySelector(".hv-q"), list: el.querySelector(".hv-list"), count: el.querySelector(".hv-count") };
+    hvw = { el: el, q: el.querySelector(".hv-q"), list: el.querySelector(".hv-list"), count: el.querySelector(".hv-count"), pf: el.querySelector(".hv-proj") };
+    hvw.pf.value = projFilter;
+    el.querySelector(".hv-gal").addEventListener("click", function () { openGallery(); });
+    hvw.pf.addEventListener("change", function () { projFilter = hvw.pf.value; histRender(); });
     el.querySelector(".hv-x").addEventListener("click", function () { histClose(); });
-    el.querySelector(".hv-new").addEventListener("click", function () { histClose(true); if (api) newChat().then(freshStart); });
-    hvw.q.addEventListener("input", histRender);
+    el.querySelector(".hv-new").addEventListener("click", function () {
+      var proj = projFilter && projFilter !== NOPROJ ? projFilter : "";
+      histClose(true);
+      if (api) newChat().then(function () { freshStart(); if (proj && currentId) api.set_project(currentId, proj).catch(noop); });
+    });
+    hvw.q.addEventListener("input", histSearch);
     el.addEventListener("keydown", function (e) {
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       var items = [hvw.q].concat(Array.prototype.slice.call(hvw.list.querySelectorAll(".hv-row")));
@@ -1090,6 +1174,7 @@
       if (!data || data.error) { addBubble("assistant", "This chat could not be opened.", "error"); return; }
       (data.messages || []).forEach(showStored);
       if (data.run) attachRun(id, data.run).start(); else setRunning(id, false);
+      qPaint();
       scrollDown(true);
     }).catch(function () {
       if (currentId === id) addBubble("assistant", "This chat could not be opened.", "error");
@@ -1103,6 +1188,10 @@
     { n: "think", al: ["effort"], a: "off | low | medium | high", d: "Change how much Atlas thinks", args: true },
     { n: "chats", al: ["resume", "search"], d: "Open your chat history" },
     { n: "copy", d: "Copy Atlas's last answer" },
+    { n: "project", a: "<name>", d: "Put this chat in a project (empty = take it out)", args: true },
+    { n: "schedule", al: ["remind"], d: "See or add reminders and scheduled tasks" },
+    { n: "pictures", al: ["gallery", "images"], d: "See all pictures Atlas made" },
+    { n: "undo", d: "Undo the file changes of Atlas's last task" },
     { n: "export", d: "Save this chat as a file" },
     { n: "preview", d: "Open or close the preview" },
     { n: "settings", d: "Open settings" },
@@ -1176,6 +1265,22 @@
       paintThink(); pushThink(); toast("Thinking: " + lv + ".");
     },
     chats: function () { histOpen(); },
+    project: function (arg) {
+      if (!api || !currentId) { toast("Open a chat first."); return; }
+      api.set_project(currentId, arg || "").then(function (r) {
+        toast(r && r.ok ? (r.name ? "This chat is now in project " + r.name + "." : "This chat is in no project.") : "Could not change the project.");
+        refreshSessions();
+      }).catch(noop);
+    },
+    schedule: function () { openSettings(); setTimeout(function () { var s = document.getElementById("setSched"); if (s) s.scrollIntoView({ block: "center" }); }, 120); },
+    pictures: function () { openGallery(); },
+    undo: function () {
+      if (!api || !currentId) { toast("Open a chat first."); return; }
+      api.undo_turn(currentId, "").then(function (r) {
+        toast((r && r.status) || "Could not undo.");
+        if (r && r.ok) document.querySelectorAll(".undo-row:not(.done) .undo-btn").forEach(function (b) { b.disabled = true; });
+      }).catch(function () { toast("Could not undo."); });
+    },
     copy: function () {
       var all = messagesEl.querySelectorAll(".msg.assistant .bubble:not(.error):not(.note)"), b = all[all.length - 1];
       if (!b) { toast("Nothing to copy yet."); return; }
@@ -1491,6 +1596,25 @@
      elapsed (s), items (what already happened, when coming back to the chat) }. Returns a view:
      start() begins polling, stop() asks Python to stop, detach() only stops watching (the work goes on),
      fail(msg) shows a start error, resync() reloads the chat from what Python saved. */
+  function addUndo(sid, u) { // "Undo changes" under an answer that changed files on the PC
+    if (!api || !u || !u.turn || sid !== currentId) return;
+    var n = (+u.changed || 0) + (+u.created || 0);
+    var row = document.createElement("div"); row.className = "undo-row";
+    var b = document.createElement("button"); b.type = "button"; b.className = "undo-btn";
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+    var label = document.createElement("span");
+    label.textContent = "Undo changes (" + n + " file" + (n === 1 ? "" : "s") + ")";
+    b.appendChild(label);
+    b.addEventListener("click", function () {
+      if (b.disabled) return;
+      b.disabled = true; label.textContent = "Undoing...";
+      api.undo_turn(sid, u.turn).then(function (r) {
+        label.textContent = (r && r.ok) ? "Changes undone" : ((r && r.status) || "Could not undo.");
+        row.classList.add("done"); toast((r && r.status) || "Could not undo.");
+      }).catch(function () { b.disabled = false; label.textContent = "Undo changes"; toast("Could not undo."); });
+    });
+    row.appendChild(b); messagesEl.appendChild(row);
+  }
   function attachRun(sid, run) {
     if (view) view.detach();
     var kind = run.kind === "aura" ? "aura" : "job", finished = false, timer = 0, delay = 80;
@@ -1542,6 +1666,12 @@
       else if (e.error) addBubble("assistant", e.text || "Something went wrong. Please try again.", "error");
       else if (kind === "job") addBubble("assistant", e.text || "No answer.");
       if (keepDt) messagesEl.appendChild(keepDt);
+      if (kind === "aura") bgWatchAdd(sid); // a background job may still run: watch for Atlas's reaction
+      if (e.undo && !e.error && e.t === "done") addUndo(sid, e.undo);
+      if (settings.speak && e.t === "done" && !e.error && !e.note && sid === currentId) {
+        var said = messagesEl.querySelectorAll(".msg.assistant .bubble:not(.error):not(.note)");
+        if (said.length) speakText(rawOf(said[said.length - 1]), null);
+      }
       if (cur && cur.parentNode) followAnswer(cur); else scrollDown(); // only moves while a short answer is being followed
       refreshSessions();
       if (!document.querySelector(".modal-back") && !termVisible()) focusInput();
@@ -1584,6 +1714,7 @@
     v.stop = function () {
       if (finished || stopAsked) return;
       stopAsked = Date.now();
+      qCancelAll(sid); // Stop also drops the messages waiting for this work (they go back into the box)
       st.phase("stop");
       api.chat_stop(sid).catch(noop);
       v.start(); // keep listening: Python answers with "Stopped." (or the reply, if it was just finishing)
@@ -1598,13 +1729,120 @@
     return v;
   }
 
+  /* ---------- queued messages: held until the chat's work AND its background jobs are finished ---------- */
+  var queue = [], qTimer = 0, qBar = null, sendChecking = {}, qHold = {}, bgWatch = {}, bgTurns = {};
+  function chatState(sid) {
+    if (!api || !api.chat_state) return Promise.resolve(null);
+    return api.chat_state(sid).catch(function () { return null; });
+  }
+  function stateBusy(sid, s) { return !!(running[sid] || (s && (s.busy || s.bg > 0 || s.auto))); }
+  function qLabel(sid, s) {
+    return (s && !s.busy && !running[sid] && (s.bg > 0 || s.auto)) ? "Waiting for the background job to finish" : "Waiting for the job to finish";
+  }
+  function modeLabel(id) { for (var i = 0; i < MODES.length; i++) if (MODES[i].id === id) return MODES[i].label; return id; }
+  function qPaint() {
+    if (!qBar) {
+      qBar = document.createElement("div"); qBar.id = "queueBar"; qBar.setAttribute("aria-live", "polite");
+      $("composerWrap").insertBefore(qBar, $("composer"));
+    }
+    qBar.textContent = "";
+    queue.forEach(function (q) {
+      if (q.sid !== currentId) return;
+      var row = document.createElement("div"); row.className = "q-row";
+      row.innerHTML = '<span class="q-dot" aria-hidden="true"></span><span class="q-body"><span class="q-msg"></span>' +
+        '<span class="q-txt"></span></span><button type="button" class="q-now" title="Send it now without waiting">Send now</button>' +
+        '<button type="button" class="q-x" title="Cancel (puts it back in the box)" aria-label="Cancel this queued message">&times;</button>';
+      row.querySelector(".q-msg").textContent = q.shown || "(pictures)";
+      row.querySelector(".q-txt").textContent = q.label + " · then " + modeLabel(q.mode);
+      row.querySelector(".q-x").addEventListener("click", function () { qCancel(q); });
+      row.querySelector(".q-now").addEventListener("click", function () { qNow(q); });
+      qBar.appendChild(row);
+    });
+    qBar.hidden = !qBar.firstChild;
+  }
+  function qAdd(q, s) {
+    q.label = qLabel(q.sid, s);
+    queue.push(q); qPaint(); qSchedule(1200);
+  }
+  function qRemove(q) { var i = queue.indexOf(q); if (i >= 0) queue.splice(i, 1); qPaint(); }
+  function qCancel(q) {
+    qRemove(q);
+    if (q.sid === currentId && !input.value.trim()) {
+      input.value = q.raw; pics = q.pics.concat(pics); docs = q.docs.concat(docs); renderThumbs(); autoGrow(); focusInput();
+    }
+  }
+  function qCancelAll(sid) { queue.slice().forEach(function (q) { if (q.sid === sid) qCancel(q); }); }
+  function qNow(q) {
+    chatState(q.sid).then(function (s) {
+      if (queue.indexOf(q) < 0) return;
+      if (running[q.sid] || (s && (s.busy || s.auto))) { toast("Atlas is still answering. Wait a moment, or press Stop."); return; }
+      qRemove(q); qGo(q);
+    });
+  }
+  function qGo(q) {
+    qHold[q.sid] = Date.now() + 3000; // the next queued message of this chat waits until this one has really started
+    if (q.sid === currentId) {
+      var ub = addBubble("user", q.shown);
+      q.images.forEach(function (p) {
+        var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Sent picture";
+        ub.insertBefore(im, ub.firstChild);
+      });
+      startWork(q.sid, q.mode, q.text, q.images);
+    } else { // the chat is not on screen: start it quietly (the dot in the chat list shows it works)
+      pushThink();
+      var m = q.mode, imgs = q.images.length ? q.images : null;
+      ((m === "claude" || m === "auto") ? api.chat_send(q.sid, q.text, imgs, m) : api.job_start(q.sid, q.text, m, imgs)).then(function (r) {
+        if (r && r.ok) setRunning(q.sid, true); else toast((r && r.error) || "A queued message could not start.");
+      }).catch(noop);
+    }
+    setTimeout(refreshSessions, 700);
+  }
+  function bgWatchAdd(sid) {
+    chatState(sid).then(function (s) {
+      if (s && (s.bg > 0 || s.auto)) { bgWatch[sid] = true; if (!(sid in bgTurns)) bgTurns[sid] = s.turns; qSchedule(1500); }
+    });
+  }
+  function qSchedule(ms) { if (!qTimer) qTimer = setTimeout(qTick, ms); }
+  function qTick() {
+    qTimer = 0;
+    var sids = {};
+    queue.forEach(function (q) { sids[q.sid] = true; });
+    Object.keys(bgWatch).forEach(function (sid) { sids[sid] = true; });
+    var list = Object.keys(sids);
+    if (!list.length) return;
+    Promise.all(list.map(function (sid) { return chatState(sid).then(function (s) { return [sid, s]; }); })).then(function (all) {
+      var repaint = false;
+      all.forEach(function (pair) {
+        var sid = pair[0], s = pair[1];
+        if (!s) return;
+        /* Atlas answered a finished background job by itself: show that answer in the open chat */
+        if (sid in bgTurns && s.turns !== bgTurns[sid] && !s.auto) {
+          bgTurns[sid] = s.turns;
+          if (sid === currentId && !running[sid]) openSession(sid);
+        }
+        if (bgWatch[sid] && !(s.bg > 0) && !s.auto) { delete bgWatch[sid]; delete bgTurns[sid]; }
+        var first = null;
+        for (var i = 0; i < queue.length; i++) if (queue[i].sid === sid) { first = queue[i]; break; }
+        if (!first) return;
+        if (stateBusy(sid, s) || (qHold[sid] && Date.now() < qHold[sid])) {
+          queue.forEach(function (q) { if (q.sid === sid) { var l = qLabel(sid, s); if (l !== q.label) { q.label = l; repaint = true; } } });
+          if (s.bg > 0 && !(sid in bgTurns)) { bgWatch[sid] = true; bgTurns[sid] = s.turns; }
+          return;
+        }
+        qRemove(first); qGo(first);
+      });
+      if (repaint) qPaint();
+    }).then(function () { if (queue.length || Object.keys(bgWatch).length) qSchedule(1500); });
+  }
+
   function send() {
     var text = input.value.trim();
     if (text.charAt(0) === "/" && slashRun(text)) return; // a slash command, not a message
     /* nothing typed on an empty chat: Send / Enter sends the idea shown in the box */
     if (!text && !pics.length && !docs.length && emptyIdea && !messagesEl.querySelector(".msg")) text = emptyIdea.replace(/\.{3}$/, "");
-    if ((!text && !pics.length && !docs.length) || busy) return;
+    if (!text && !pics.length && !docs.length) return;
     if (!api || !currentId) { toast("One moment, the chat is still loading."); return; }
+    var raw = input.value, rawPics = pics.slice(), rawDocs = docs.slice();
     var images = pics.slice(), files = docs.slice(), shown = text;
     if (editing) { editing = false; if (text) { text = "(edited) " + text; shown = text; } }
     if (images.length && mode === "polish") { toast("Pictures work in Atlas, Quick and Local modes."); return; }
@@ -1615,13 +1853,14 @@
       shown = (shown + "\nAttached: " + files.map(function (f) { return f.name; }).join(", ")).trim();
       text = (text + "\n\n[Attached files. Read them from these paths:\n" + files.map(function (f) { return f.path; }).join("\n") + "]").trim();
     }
-    var ub = addBubble("user", shown);
-    images.forEach(function (p) {
-      var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Sent picture";
-      ub.insertBefore(im, ub.firstChild);
+    var q = { sid: currentId, mode: mode, text: text, shown: shown, images: images, raw: raw, pics: rawPics, docs: rawDocs };
+    var sid = currentId, waiting = busy || sendChecking[sid] || queue.some(function (x) { return x.sid === sid; });
+    if (waiting) { qAdd(q, null); return; } // the chat is working: hold the message until it is finished
+    sendChecking[sid] = true;
+    chatState(sid).then(function (s) { // a background job of this chat may still run
+      delete sendChecking[sid];
+      if (stateBusy(sid, s)) qAdd(q, s); else qGo(q);
     });
-    startWork(currentId, mode, text, images);
-    setTimeout(refreshSessions, 700); // the chat is listed once its first message is saved
   }
   /* Atlas mode streams from the chat's own background process; the other modes run as a background job.
      Either way the answer is saved into THIS chat, even if you switch to another one meanwhile. */
@@ -1959,7 +2198,9 @@
     var bar = document.createElement("div"); bar.className = "pv-site"; bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Preview tools");
     var html = '<span class="ps-kick">PREVIEW</span><span class="ps-name" id="psName"></span><span class="ps-fill"></span><div class="ps-dev" role="group" aria-label="Screen size">';
     DEVS.forEach(function (d) { html += '<button type="button" data-dev="' + d[0] + '" title="' + d[1] + ' size" aria-label="' + d[1] + ' size" aria-pressed="false">' + d[2] + '</button>'; });
-    html += '</div><button type="button" class="ps-auto" id="psAuto" title="Reload by itself when the site changes"><i aria-hidden="true"></i><span>Auto</span></button>';
+    html += '</div><button type="button" class="ps-auto ps-tool" id="psPick" title="Click a part of the site, then say what to change" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg><span>Edit</span></button>' +
+      '<button type="button" class="ps-auto ps-tool" id="psPub" title="Put this site online (you confirm by pressing Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg><span>Publish</span></button>' +
+      '<button type="button" class="ps-auto" id="psAuto" title="Reload by itself when the site changes"><i aria-hidden="true"></i><span>Auto</span></button>';
     bar.innerHTML = html;
     pane.insertBefore(bar, pane.querySelector(".pv-body"));
     Array.prototype.forEach.call(bar.querySelectorAll(".ps-dev button"), function (b) { b.addEventListener("click", function () { setDevice(b.dataset.dev); }); });
@@ -1971,6 +2212,37 @@
       toast(autoReload ? "Preview reloads by itself when the site changes." : "Auto reload is off.");
     });
     paintAuto(); setDevice("desktop");
+    var pick = bar.querySelector("#psPick"), picking = false;
+    function setPick(onNow) {
+      picking = onNow; pick.setAttribute("aria-pressed", onNow ? "true" : "false");
+      try { frame.contentWindow.postMessage({ aura: "pick", on: onNow }, "*"); } catch (x) { /* ignore */ }
+    }
+    pick.addEventListener("click", function () {
+      if (!showingSite()) { toast("Open one of your sites in the preview first."); return; }
+      setPick(!picking);
+      if (picking) toast("Click the part of the site you want to change (Esc to cancel).");
+    });
+    window.addEventListener("message", function (e) {
+      var d = e.data || {};
+      if (!frame || e.source !== frame.contentWindow) return;
+      if (d.aura === "pickoff") { setPick(false); return; }
+      if (d.aura !== "picked") return;
+      setPick(false);
+      var where = lastSite && lastSite.path ? String(lastSite.path).replace(/[\\/][^\\/]*$/, "") : "the site";
+      var what = d.tag + (d.text ? ' "' + d.text + '"' : "");
+      input.value = "In my website (" + where + ", page " + d.page + "), change the " + what + " (CSS: " + d.sel + "): ";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+      toast("Now say what to change, then press Enter.");
+    });
+    bar.querySelector("#psPub").addEventListener("click", function () {
+      if (!showingSite() || !lastSite || !lastSite.path) { toast("Open one of your sites in the preview first."); return; }
+      var dir = String(lastSite.path).replace(/[\\/][^\\/]*$/, "");
+      input.value = "Publish my website folder " + dir + " online for free with GitHub Pages (use the gh command line tool, make a new public repository named after the site), then give me the link.";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      toast("Press Enter to put the site online (it becomes public).");
+    });
   }
   function syncSiteBar() {
     var on = !!showingSite();
@@ -2030,9 +2302,15 @@
   function showMax(r) {
     var on = !!(r && r.max), b = $("wcMax");
     b.classList.toggle("is-max", on);
+    document.body.classList.toggle("win-max", on); // maximized: roomier layout (aura.css "maximized window")
     b.title = on ? "Restore" : "Maximize"; b.setAttribute("aria-label", b.title);
   }
   function syncMax() { if (api && api.win_is_max) api.win_is_max().then(showMax).catch(noop); }
+  (function () { // also notice Win+Up, snapping, double-click on the title bar, and the first start
+    var t = 0;
+    window.addEventListener("resize", function () { clearTimeout(t); t = setTimeout(syncMax, 120); });
+    setTimeout(syncMax, 400);
+  })();
   function dragWin(e) {
     if (e.button !== 0 || !api) return;
     e.preventDefault();
@@ -2594,7 +2872,7 @@
     api.term_restart().then(function () { term.reset(); return api.term_start(term.cols, term.rows); }).catch(noop);
   });
   /* ---------- settings ---------- */
-  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startMode: "claude" };
+  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startMode: "claude", speak: false };
   var settings = (function () {
     var o = {}, k;
     try { o = JSON.parse(localStorage.getItem("auraSettings") || "{}") || {}; } catch (e) { o = {}; }
@@ -2801,6 +3079,150 @@
     }, 5000);
   }
 
+  function paintMemory(box) { // Settings > Memory list with a remove button per fact
+    if (!box || !api || !api.memory_list) return;
+    api.memory_list().then(function (items) {
+      box.textContent = "";
+      if (!items || !items.length) {
+        var e = document.createElement("div"); e.className = "mem-empty"; e.textContent = "Nothing yet."; box.appendChild(e); return;
+      }
+      items.slice().reverse().forEach(function (it) {
+        var row = document.createElement("div"); row.className = "mem-row";
+        var t = document.createElement("span"); t.textContent = it.text;
+        var x = document.createElement("button"); x.type = "button"; x.className = "mem-x"; x.textContent = "×";
+        x.title = "Forget this"; x.setAttribute("aria-label", "Forget: " + it.text);
+        x.addEventListener("click", function () { api.memory_remove(it.id).then(function () { paintMemory(box); }).catch(noop); });
+        row.appendChild(t); row.appendChild(x); box.appendChild(row);
+      });
+    }).catch(noop);
+  }
+  function paintSched(box) { // Settings > Scheduled list: on/off + remove
+    if (!box || !api || !api.sched_list) return;
+    api.sched_list().then(function (items) {
+      box.textContent = "";
+      if (!items || !items.length) { var e = document.createElement("div"); e.className = "mem-empty"; e.textContent = "Nothing scheduled."; box.appendChild(e); return; }
+      items.forEach(function (it) {
+        var row = document.createElement("div"); row.className = "mem-row sch-row" + (it.on ? "" : " off");
+        var t = document.createElement("span");
+        var b = document.createElement("b"); b.textContent = it.desc;
+        var kind = it.act === "remind" ? "Reminder" : (it.mode === "claude" ? "Task with Atlas" : "Task (free)");
+        t.appendChild(b); t.appendChild(document.createTextNode(" · " + kind + ": " + it.text));
+        var sw = document.createElement("button"); sw.type = "button"; sw.className = "sw sch-sw"; sw.setAttribute("role", "switch");
+        sw.setAttribute("aria-checked", it.on ? "true" : "false"); sw.setAttribute("aria-label", "On: " + it.text);
+        sw.addEventListener("click", function () { api.sched_toggle(it.id, !it.on).then(function () { paintSched(box); }).catch(noop); });
+        var x = document.createElement("button"); x.type = "button"; x.className = "mem-x"; x.textContent = "×"; x.title = "Remove";
+        x.setAttribute("aria-label", "Remove: " + it.text);
+        x.addEventListener("click", function () { api.sched_remove(it.id).then(function () { paintSched(box); }).catch(noop); });
+        row.appendChild(t); row.appendChild(sw); row.appendChild(x); box.appendChild(row);
+      });
+    }).catch(noop);
+  }
+  window.auraNotify = function (title, text) { // reminders and scheduled tasks: a card that stays until closed
+    var box = document.getElementById("auraNotes");
+    if (!box) { box = document.createElement("div"); box.id = "auraNotes"; box.setAttribute("role", "status"); document.body.appendChild(box); }
+    var c = document.createElement("div"); c.className = "aura-note";
+    var h = document.createElement("b"); h.textContent = title;
+    var p = document.createElement("p"); p.textContent = text;
+    var x = document.createElement("button"); x.type = "button"; x.className = "mem-x"; x.textContent = "×"; x.setAttribute("aria-label", "Close");
+    x.addEventListener("click", function () { c.remove(); });
+    c.appendChild(x); c.appendChild(h); c.appendChild(p); box.appendChild(c);
+  };
+  window.auraRefreshChats = function () { try { refreshSessions(); } catch (e) { /* ignore */ } };
+  /* ---- Voice: mic button next to Send (recorded by Windows, written down by the local Whisper) ---- */
+  (function micSetup() {
+    var sb = document.getElementById("sendBtn"), ab = document.getElementById("attachBtn");
+    if (!sb || !sb.parentNode || document.getElementById("micBtn")) return;
+    var mic = document.createElement("button");
+    mic.id = "micBtn"; mic.type = "button"; mic.className = (ab && ab.className) || "round";
+    mic.title = "Talk (click, speak, click again)"; mic.setAttribute("aria-label", "Talk");
+    mic.innerHTML = '<svg class="mic-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21M9 21h6"/></svg>' +
+      '<span class="mic-live" aria-hidden="true"><i class="mic-dot"></i><span class="mic-bars"><b></b><b></b><b></b><b></b><b></b></span><span class="mic-time">0:00</span></span>' +
+      '<span class="mic-spin" aria-hidden="true"></span>';
+    sb.parentNode.insertBefore(mic, sb);
+    var state = "idle", tick = 0, began = 0, bars = mic.querySelectorAll(".mic-bars b"), tm = mic.querySelector(".mic-time");
+    function live() { // timer + bars that follow the voice (gentle motion of their own when Windows gives no level)
+      var s = Math.floor((Date.now() - began) / 1000);
+      tm.textContent = Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+      api.voice_level().then(function (lv) {
+        if (state !== "rec") return;
+        var t = Date.now() / 1000, base = (+lv || 0) / 100;
+        Array.prototype.forEach.call(bars, function (b, i) {
+          var wave = 0.28 + 0.22 * Math.sin(t * (4.2 + i * 1.3) + i * 1.7) + 0.12 * Math.sin(t * 9.1 + i);
+          b.style.transform = "scaleY(" + Math.min(1, Math.max(0.18, wave + base * (0.6 + 0.4 * Math.sin(i + t * 7)))).toFixed(3) + ")";
+        });
+      }).catch(noop);
+    }
+    function paint(s) {
+      state = s; mic.classList.toggle("rec", s === "rec"); mic.classList.toggle("wait", s === "wait");
+      clearInterval(tick);
+      if (s === "rec") { began = Date.now(); tm.textContent = "0:00"; tick = setInterval(live, 90); }
+      mic.title = s === "rec" ? "Listening... click to stop" : s === "wait" ? "Writing down what you said..." : "Talk (click, speak, click again)"; }
+    mic.addEventListener("click", function () {
+      if (!api || !api.voice_start) return;
+      if (state === "idle") {
+        speakStop();
+        api.voice_start().then(function (r) { if (r && r.ok) { paint("rec"); toast("Listening... click the mic again when you are done."); } else toast((r && r.status) || "No microphone."); }).catch(noop);
+      } else if (state === "rec") {
+        paint("wait");
+        api.voice_stop().then(function (r) {
+          paint("idle");
+          if (r && r.ok && r.text) {
+            input.value = (input.value.trim() ? input.value.replace(/\s*$/, " ") : "") + r.text;
+            input.dispatchEvent(new Event("input", { bubbles: true })); input.focus();
+          } else toast((r && r.status) || "I did not catch that. Try again.");
+        }).catch(function () { paint("idle"); toast("Could not turn your voice into text."); });
+      }
+    });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && state === "rec" && api) { api.voice_cancel(); paint("idle"); } });
+  })();
+  function openGallery() { // all pictures Atlas made, newest first; click = open in the Windows photo app
+    if (!api || !api.list_pictures || document.querySelector(".modal-back")) return;
+    ovSuspend();
+    var back = document.createElement("div"); back.className = "modal-back";
+    var card = document.createElement("div"); card.className = "modal settings gal";
+    card.setAttribute("role", "dialog"); card.setAttribute("aria-modal", "true"); card.setAttribute("aria-label", "Pictures");
+    card.innerHTML = '<div class="settings-head"><h3>Pictures</h3><button type="button" class="settings-x" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+      '<div class="settings-body"><div class="gal-grid"><div class="mem-empty">Loading...</div></div></div>' +
+      '<div class="set-foot"><button type="button" class="set-btn" id="galFolder">Open folder</button><button type="button" class="set-btn" id="galDone">Done</button></div>';
+    back.appendChild(card); document.body.appendChild(back);
+    requestAnimationFrame(function () { back.classList.add("show"); });
+    function close() { back.remove(); document.removeEventListener("keydown", esc, true); try { ovResume(); } catch (e) { /* ignore */ } }
+    function esc(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
+    document.addEventListener("keydown", esc, true);
+    back.addEventListener("click", function (e) { if (e.target === back) close(); });
+    card.querySelector(".settings-x").addEventListener("click", close);
+    card.querySelector("#galDone").addEventListener("click", close);
+    card.querySelector("#galFolder").addEventListener("click", function () { api.open_pictures_folder().catch(noop); });
+    api.list_pictures(300).then(function (list) {
+      var grid = card.querySelector(".gal-grid"); grid.textContent = "";
+      if (!list || !list.length) { var e = document.createElement("div"); e.className = "mem-empty"; e.textContent = "No pictures yet. Ask Atlas to draw something."; grid.appendChild(e); return; }
+      list.forEach(function (p) {
+        var b = document.createElement("button"); b.type = "button"; b.className = "gal-item"; b.title = p.name + " (click to open)";
+        var img = document.createElement("img"); img.loading = "lazy"; img.alt = p.name; img.src = p.url;
+        b.appendChild(img);
+        b.addEventListener("click", function () { api.open_media(p.path).catch(noop); });
+        grid.appendChild(b);
+      });
+    }).catch(noop);
+  }
+  function paintUsage(box, u) { // Settings > Usage: free work on this PC vs Claude
+    if (!box) return;
+    box.textContent = "";
+    if (!u || !u.month) { box.textContent = "No usage counted yet."; return; }
+    function fmtTok(n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n); }
+    function tile(big, label, cls) {
+      var d = document.createElement("div"); d.className = "use-tile " + (cls || "");
+      var b = document.createElement("b"); b.textContent = big;
+      var s = document.createElement("small"); s.textContent = label;
+      d.appendChild(b); d.appendChild(s); box.appendChild(d);
+    }
+    var m = u.month, all = u.total || m, n = (m.local || 0) + (m.claude || 0);
+    var pct = n ? Math.round(100 * (m.local || 0) / n) : 0;
+    tile(String(m.local || 0), "free on this PC this month (" + fmtTok(m.local_tokens) + " tokens)", "free");
+    tile(String(m.claude || 0), "with Claude this month (" + fmtTok(m.claude_tokens) + " tokens)", "paid");
+    tile("$" + (+m.cost || 0).toFixed(2), "Claude's work at API prices this month (your plan may cover it)", "");
+    tile(pct + "%", "of tasks done free this month. All time: " + (all.local || 0) + " free, " + (all.claude || 0) + " with Claude", "");
+  }
   function openSettings() {
     if (document.querySelector(".modal-back")) return;
     ovSuspend();
@@ -2820,12 +3242,27 @@
         '<div class="set-row"><div class="t"><b>Calm effects</b><small>Turns off fades and other small animations.</small></div><button type="button" class="sw" id="setCalm" role="switch" aria-label="Calm effects"></button></div></section>' +
       '<section class="set-sec"><h4>Chat</h4>' +
         '<div class="set-row"><div class="t"><b>Enter sends the message</b><small>Off: Enter makes a new line and Ctrl+Enter sends.</small></div><button type="button" class="sw" id="setEnter" role="switch" aria-label="Enter sends the message"></button></div>' +
+        '<div class="set-row"><div class="t"><b>Read answers aloud</b><small>Atlas speaks every new answer. The speaker button on an answer works any time.</small></div><button type="button" class="sw" id="setSpeak" role="switch" aria-label="Read answers aloud"></button></div>' +
         '<div class="set-row"><div class="t"><b>Start Atlas in mode</b><small>The mode that is picked when Atlas opens.</small></div><select class="set-select" id="setMode" aria-label="Start mode"></select></div></section>' +
+      '<section class="set-sec"><h4>Memory</h4><p class="mem-note">What Atlas remembers about you in every chat. Tell Atlas “remember …” or add it here.</p>' +
+        '<div class="mem-list" id="setMem"></div>' +
+        '<form class="mem-add" id="setMemForm"><input type="text" id="setMemIn" maxlength="300" placeholder="e.g. I like short answers" aria-label="Add a memory"><button type="submit" class="set-btn">Add</button></form>' +
+        '<div class="set-row"><div class="t"><b>Forget everything</b><small>Atlas forgets all of the above.</small></div><button type="button" class="set-btn danger" id="setMemWipe">Forget</button></div></section>' +
+      '<section class="set-sec"><h4>Scheduled</h4><p class="mem-note">Reminders and tasks Atlas runs by itself while it is open. You can also just ask: “every morning at 8 tidy my Downloads”.</p>' +
+        '<div class="mem-list" id="setSched"></div>' +
+        '<form class="sch-add" id="setSchForm"><input type="text" id="schText" maxlength="500" placeholder="What to do or remind you of" aria-label="What to do">' +
+        '<select id="schAct" aria-label="Kind"><option value="remind">Remind me</option><option value="local">Run it (free)</option><option value="claude">Run it with Atlas</option></select>' +
+        '<select id="schRep" aria-label="When"><option value="once">Once at</option><option value="daily">Every day at</option><option value="weekly">Every week on</option><option value="every">Every … minutes</option></select>' +
+        '<select id="schDay" aria-label="Day" hidden><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select>' +
+        '<input type="time" id="schTime" value="08:00" aria-label="Time"><input type="number" id="schMin" min="1" value="60" aria-label="Minutes" hidden>' +
+        '<button type="submit" class="set-btn">Add</button></form></section>' +
+      '<section class="set-sec"><h4>Usage</h4><div class="use-grid" id="setUse"><span class="use-wait">Counting...</span></div></section>' +
       '<section class="set-sec"><h4>Your chats</h4>' +
         '<div class="set-row"><div class="t"><b>Save this chat as a file</b><small>A plain text file you can keep or send.</small></div><button type="button" class="set-btn" id="setExport">Save</button></div>' +
         '<div class="set-row"><div class="t"><b>Open the chats folder</b><small>Where Atlas keeps your chats on this PC.</small></div><button type="button" class="set-btn" id="setFolder">Open</button></div>' +
         '<div class="set-row"><div class="t"><b>Delete all chats</b><small>Removes every chat. This can’t be undone.</small></div><button type="button" class="set-btn danger" id="setWipe">Delete all</button></div></section>' +
       '<section class="set-sec"><h4>Shortcuts</h4><div class="keys">' +
+        '<kbd id="setHotKey">Alt+Space</kbd><span>Open Atlas from anywhere in Windows (again = hide)</span>' +
         '<kbd>Ctrl+B</kbd><span>Show or hide the chat list</span><kbd>Esc</kbd><span>Stop Atlas while it is answering</span>' +
         '<kbd>Enter</kbd><span>Send (or new line, see above)</span><kbd>Shift+Enter</kbd><span>New line</span></div></section>' +
       '<section class="set-sec"><h4>About</h4><p class="set-about">Atlas — your personal assistant, built by Amar &amp; Arry.</p></section>' +
@@ -2835,6 +3272,30 @@
     var q = function (id) { return card.querySelector("#" + id); };
 
     if (api) api.get_version().then(function (v) { q("setVer").textContent = "v" + v; }).catch(noop);
+    paintMemory(q("setMem"));
+    paintSched(q("setSched"));
+    function schPaintForm() { var r = q("schRep").value; q("schDay").hidden = r !== "weekly"; q("schTime").hidden = r === "every"; q("schMin").hidden = r !== "every"; }
+    q("schRep").addEventListener("change", schPaintForm);
+    q("setSchForm").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var a = q("schAct").value;
+      var spec = { text: q("schText").value.trim(), act: a === "remind" ? "remind" : "task", mode: a === "claude" ? "claude" : "local",
+        repeat: q("schRep").value, time: q("schTime").value, day: +q("schDay").value, minutes: +q("schMin").value };
+      if (!spec.text) { q("schText").focus(); return; }
+      api.sched_add(spec).then(function (r) { toast((r && r.status) || "Could not schedule that."); if (r && r.ok) { q("schText").value = ""; paintSched(q("setSched")); } }).catch(noop);
+    });
+    if (api && api.hotkey_name) api.hotkey_name().then(function (n) { if (n) q("setHotKey").textContent = n; }).catch(noop);
+    q("setMemForm").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var inp = q("setMemIn"), v = inp.value.trim();
+      if (!v || !api) return;
+      api.memory_add(v).then(function () { inp.value = ""; paintMemory(q("setMem")); }).catch(noop);
+    });
+    q("setMemWipe").addEventListener("click", function () {
+      if (!api || !window.confirm("Forget everything Atlas remembers about you?")) return;
+      api.memory_clear().then(function () { paintMemory(q("setMem")); toast("Atlas forgot everything."); }).catch(noop);
+    });
+    if (api && api.usage_stats) api.usage_stats().then(function (u) { paintUsage(q("setUse"), u); }).catch(noop);
     q("setUpBtn").addEventListener("click", function () { checkForUpdates(q("setUpBtn"), q("setUpNote")); });
     paintUpdateRow(q("setUpBtn"), q("setUpNote"));
 
@@ -2851,7 +3312,7 @@
       b.addEventListener("click", function () { settings[key] = !settings[key]; saveSettings(); applySettings(); paint(); });
       paint();
     }
-    toggle("setCalm", "calm"); toggle("setEnter", "enterSends"); paintSeg();
+    toggle("setCalm", "calm"); toggle("setEnter", "enterSends"); toggle("setSpeak", "speak"); paintSeg();
     var tseg = q("setTheme"), TH = window.auraTheme;
     function paintTheme() { Array.prototype.forEach.call(tseg.children, function (b) { var on = TH && b.dataset.v === TH.get(); b.classList.toggle("on", !!on); b.setAttribute("aria-pressed", on ? "true" : "false"); }); }
     [["auto", "System"], ["light", "Light"], ["dark", "Dark"]].forEach(function (o) {
