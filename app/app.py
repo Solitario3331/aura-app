@@ -1085,6 +1085,109 @@ class Api:
         except Exception as exc:
             _log("notify failed: " + repr(exc))
 
+    def take_screenshot(self) -> dict:
+        """The + menu's 'Take a screenshot': the screen Atlas is on, WITHOUT the Atlas window itself
+        (it is left out of the capture for that moment, so nothing flickers). JPEG, max 1920 wide."""
+        h = None
+        try:
+            from PIL import ImageGrab
+            u = _user32()
+            h = self._main_hwnd()
+            box = None
+            if h:
+                u.SetWindowDisplayAffinity(ctypes.c_void_p(h), 0x11)  # WDA_EXCLUDEFROMCAPTURE
+                class MONITORINFO(ctypes.Structure):
+                    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", ctypes.c_long * 4),
+                                ("rcWork", ctypes.c_long * 4), ("dwFlags", ctypes.c_ulong)]
+                u.MonitorFromWindow.restype = ctypes.c_void_p
+                mon = u.MonitorFromWindow(ctypes.c_void_p(h), 2)  # MONITOR_DEFAULTTONEAREST
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if mon and u.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+                    box = tuple(mi.rcMonitor)
+                time.sleep(0.12)
+            im = ImageGrab.grab(bbox=box, all_screens=box is not None)
+            if im.width > 1920:
+                im = im.resize((1920, round(im.height * 1920 / im.width)))
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "JPEG", quality=85)
+            return {"ok": True, "media_type": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode("ascii")}
+        except Exception as exc:
+            _log("screenshot failed: " + repr(exc))
+            return {"ok": False, "status": "Could not take a screenshot."}
+        finally:
+            if h:
+                try:
+                    _user32().SetWindowDisplayAffinity(ctypes.c_void_p(h), 0)
+                except Exception:
+                    pass
+
+    _notify_on = True
+
+    def set_notify(self, on) -> dict:
+        """Settings > 'Notify me when Atlas finishes'."""
+        Api._notify_on = bool(on)
+        return {"ok": True}
+
+    def _work_done(self, sid, reply, error=False) -> None:
+        """A chat finished its work. Atlas in the background (minimized / another app in front): a Windows
+        notification like Claude's. Atlas in front but showing another chat: a small card in the window.
+        Atlas in front on this chat: nothing (you see it already)."""
+        if not Api._notify_on:
+            return
+        try:
+            sid = str(sid)
+            try:
+                title = (chat_store.load_session(CHATS_DIR, sid) or {}).get("title") or "Atlas"
+            except Exception:
+                title = "Atlas"
+            u, h = _user32(), self._main_hwnd()
+            in_front = bool(h and u.GetForegroundWindow() == h and not u.IsIconic(h))
+            win = getattr(self, "_main_win", None)
+            if in_front:
+                if win:
+                    win.evaluate_js("window.auraDone && window.auraDone(%s, %s, %s)" % (
+                        json.dumps(sid), json.dumps(title), json.dumps(bool(error))))
+                return
+            try:
+                from toast_text import snippet
+                body = snippet(reply or "")
+            except Exception:
+                body = " ".join(str(reply or "").split())[:140]
+            if error:
+                body = "Atlas couldn't finish this one. Open the chat to see what happened."
+            _show_toast(sid, title, body or "Atlas finished the task.")
+        except Exception as exc:
+            _log("work-done notice failed: " + repr(exc))
+
+    def _open_chat_watch(self) -> None:
+        """A clicked notification left a chat id in OPEN_CHAT_FILE: bring Atlas to the front on that chat."""
+        while True:
+            time.sleep(0.4)
+            try:
+                if not OPEN_CHAT_FILE.exists():
+                    continue
+                sid = _read_text(OPEN_CHAT_FILE).strip()
+                win = getattr(self, "_main_win", None)
+                ok = False
+                if win and sid.isalnum():
+                    try:
+                        ok = bool(win.evaluate_js("window.auraOpenChat ? (window.auraOpenChat(%s), 1) : 0" % json.dumps(sid)))
+                    except Exception:
+                        ok = False
+                    if not ok and time.time() - OPEN_CHAT_FILE.stat().st_mtime < 60:
+                        continue   # the page is still loading: try again shortly
+                    h = self._main_hwnd()
+                    if h:
+                        u = _user32()
+                        if u.IsIconic(h):
+                            u.ShowWindow(h, 9)
+                        u.SetForegroundWindow(h)
+                _unlink(OPEN_CHAT_FILE)
+            except Exception as exc:
+                _log("open-chat watch: " + repr(exc))
+                _unlink(OPEN_CHAT_FILE)
+
     def _run_scheduled(self, it) -> None:
         text = it.get("text") or ""
         if it.get("act") == "remind":
@@ -2010,13 +2113,35 @@ class Api:
             job = self._jobs.get(sid)
         return bool((st and st.get("busy")) or (job and job.get("busy")))
 
-    def job_start(self, sid, text, mode="auto", images=None) -> dict:
+    def _make_room(self, sid) -> None:
+        """'Send now' on a queued message: end the answer in progress RIGHT AWAY without killing the chat's
+        process (an interrupt, so its background jobs keep running), or stop a Quick/Local/Polish job.
+        Waits up to 8 s until the chat is free."""
+        with self._chats_lock:
+            st = self._chats.get(sid)
+        if st and st.get("busy") and st["proc"].poll() is None:
+            try:
+                with st["lock"]:
+                    st["interrupting"] = True
+                st["proc"].stdin.write(json.dumps({"type": "control_request", "request_id": "int-" + uuid.uuid4().hex[:8],
+                                                   "request": {"subtype": "interrupt"}}) + "\n")
+                st["proc"].stdin.flush()
+            except (OSError, ValueError) as exc:
+                _log("interrupt failed: " + repr(exc))
+        self._stop_job(sid, quiet=True)
+        end = time.time() + 8
+        while time.time() < end and self._chat_working(sid):
+            time.sleep(0.1)
+
+    def job_start(self, sid, text, mode="auto", images=None, now=False) -> dict:
         """Start Quick / Local / Big project / Polish for this chat in the background. Returns {"ok": True}
         at once; the answer arrives through job_poll (and is saved into this chat, whichever chat is open)."""
         try:
             sid = str(sid)
             if not sid.isalnum():
                 return {"ok": False, "error": INTERNAL_ERROR}
+            if now:
+                self._make_room(sid)
             with self._chats_lock:
                 st = self._chats.get(sid)
                 aura_busy = bool(st and st.get("busy"))
@@ -2062,6 +2187,8 @@ class Api:
                 ev["undo"] = info
             live_state.apply(job["live"], ev)
             live_state.push(job["events"], ev)
+        if who != "Note":   # not after Stop
+            threading.Thread(target=self._work_done, args=(sid, reply, who == "App"), daemon=True).start()
 
     def _job_event(self, job, ev) -> None:
         if not job:
@@ -2683,13 +2810,24 @@ class Api:
                         self._bg_track(st, obj, line)
                     except Exception as exc:
                         _log("background job tracking: " + repr(exc))
-                    if is_result and not st["stopped"]:
+                    if is_result and st.get("interrupting"):  # ended by 'Send now': keep what was written
+                        st["interrupting"] = False
+                        if st.get("busy") and not st["stopped"]:
+                            if reply:
+                                self._save_reply(sid, reply)
+                            self._save_answer(sid, "Interrupted to send your next message.", "Note")
+                            st["busy"] = False
+                            self._publish(st, [{"t": "done", "note": True, "text": "Interrupted to send your next message."}])
+                        events = []
+                    elif is_result and not st["stopped"]:
                         if reply:
                             self._save_reply(sid, reply)
                         for ev in events:
                             if ev.get("t") == "done" and ev.get("error"):
                                 self._save_answer(sid, ev.get("text") or TRY_AGAIN, "App")
                         st["busy"] = False
+                        failed = any(ev.get("t") == "done" and ev.get("error") for ev in events)
+                        threading.Thread(target=self._work_done, args=(sid, reply, failed), daemon=True).start()
                     if events and not st["stopped"]:
                         self._publish(st, events)
                 if is_result:
@@ -2864,9 +3002,11 @@ class Api:
                                                "data": im["data"]}} for im in images]
         return blocks + [{"type": "text", "text": text or "What is in this picture?"}], bool(carried)
 
-    def chat_send(self, sid, text, images=None, mode="claude") -> dict:
+    def chat_send(self, sid, text, images=None, mode="claude", now=False) -> dict:
         try:
             sid = str(sid)
+            if now:
+                self._make_room(sid)
             if self._chat_working(sid):
                 return {"ok": False, "error": WORKING_ELSEWHERE}
             text = text or ""
@@ -2888,7 +3028,7 @@ class Api:
                     with st["lock"]:  # a new turn: nothing left over from the previous one
                         del st["events"][:]
                         del st["live"][:]
-                        st["busy"], st["stopped"] = True, False
+                        st["busy"], st["stopped"], st["interrupting"] = True, False, False
                         st["last"] = st["started"] = time.time()
                         st["phase"] = "look" if images else "think"
                         st["line"], st["retried"] = line, False
@@ -3975,6 +4115,77 @@ def _start_hotkey(api_obj) -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+# ---- "work is done" notifications (Windows toast, like Claude's desktop app) ----
+OPEN_CHAT_FILE = LOG_FILE.parent / "open_chat.txt"   # a clicked notification leaves the chat id here
+TOAST_SCHEME = "atlas-open"
+_TOAST_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml($env:ATLAS_TOAST_XML)
+$t = New-Object Windows.UI.Notifications.ToastNotification $x
+$t.Tag = $env:ATLAS_TOAST_TAG
+$t.Group = 'atlas'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:ATLAS_TOAST_APPID).Show($t)
+"""
+
+
+def _xml(s) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _register_toast_identity() -> None:
+    """Name + logo on the notification (an unpackaged app needs its id registered), and the atlas-open: link
+    a clicked notification opens (it starts app.py, which hands the chat to the running Atlas)."""
+    try:
+        import winreg
+        web = ROOT / "app" / ("web_hermes" if _theme() == "hermes" else "web")
+        icon = web / "logo.png"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + _app_id()) as k:
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "Atlas")
+            if icon.exists():
+                winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon))
+            winreg.SetValueEx(k, "IconBackgroundColor", 0, winreg.REG_SZ, "FF060709")
+        exe = sys.executable
+        if exe.lower().endswith("python.exe") and Path(exe[:-10] + "pythonw.exe").exists():
+            exe = exe[:-10] + "pythonw.exe"   # no console window when a notification is clicked
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\" + TOAST_SCHEME) as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:Atlas chat")
+            winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\" + TOAST_SCHEME + "\\shell\\open\\command") as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, '"{}" "{}" --open-chat "%1"'.format(exe, ROOT / "app" / "app.py"))
+    except Exception as exc:
+        _log("notification setup failed: " + repr(exc))
+
+
+def _show_toast(sid, title, body) -> None:
+    """One Windows notification: Atlas name + logo on top, the chat title in bold, the start of the answer.
+    Clicking it opens that chat. A newer one for the same chat replaces the older one."""
+    xml = ('<toast activationType="protocol" launch="{l}"><visual><binding template="ToastGeneric">'
+           '<text hint-maxLines="1">{t}</text><text>{b}</text></binding></visual>'
+           '<audio src="ms-winsoundevent:Notification.Default"/></toast>').format(
+        l=_xml(TOAST_SCHEME + ":" + sid), t=_xml(title), b=_xml(body))
+    env = dict(os.environ, ATLAS_TOAST_XML=xml, ATLAS_TOAST_TAG=str(sid)[:16], ATLAS_TOAST_APPID=_app_id())
+    _out, err, code, _r = no_window.run_capture(
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _TOAST_PS], 30, env=env)
+    if code:
+        _log("notification failed: " + (err or "")[-400:])
+
+
+def _hand_over_open_chat(argv) -> None:
+    """Started by a clicked notification (--open-chat atlas-open:<id>): leave the chat id for Atlas."""
+    for i, a in enumerate(argv):
+        if a == "--open-chat" and i + 1 < len(argv):
+            sid = argv[i + 1].split(":", 1)[-1].strip().strip("/")
+            if sid.isalnum():
+                try:
+                    OPEN_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    OPEN_CHAT_FILE.write_text(sid, encoding="utf-8")
+                except OSError:
+                    pass
+
+
 def _already_running() -> bool:
     """One Atlas per install folder: if it is open already, bring that window to the front and say so."""
     global _instance_lock
@@ -4003,6 +4214,7 @@ def main() -> None:
 
     updated = _wait_for_old_aura(sys.argv[1:])  # after an update: let the old window close first
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")  # videos may start without a click
+    _hand_over_open_chat(sys.argv[1:])
     if _already_running():
         return
     try:
@@ -4031,6 +4243,8 @@ def main() -> None:
 
     _start_hotkey(api_obj)
     threading.Thread(target=api_obj._scheduler, daemon=True).start()
+    threading.Thread(target=_register_toast_identity, daemon=True).start()
+    threading.Thread(target=api_obj._open_chat_watch, daemon=True).start()
     api_obj._main_win = webview.create_window(
         "Atlas",
         url=str(ROOT / "app" / ("web_hermes" if _theme() == "hermes" else "web") / "index.html"),

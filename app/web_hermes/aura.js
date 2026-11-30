@@ -1772,12 +1772,9 @@
     }
   }
   function qCancelAll(sid) { queue.slice().forEach(function (q) { if (q.sid === sid) qCancel(q); }); }
-  function qNow(q) {
-    chatState(q.sid).then(function (s) {
-      if (queue.indexOf(q) < 0) return;
-      if (running[q.sid] || (s && (s.busy || s.auto))) { toast("Atlas is still answering. Wait a moment, or press Stop."); return; }
-      qRemove(q); qGo(q);
-    });
+  function qNow(q) { // send it right away: the answer in progress is interrupted (background jobs keep running)
+    if (queue.indexOf(q) < 0) return;
+    q.now = true; qRemove(q); qGo(q);
   }
   function qGo(q) {
     qHold[q.sid] = Date.now() + 3000; // the next queued message of this chat waits until this one has really started
@@ -1787,11 +1784,11 @@
         var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Sent picture";
         ub.insertBefore(im, ub.firstChild);
       });
-      startWork(q.sid, q.mode, q.text, q.images);
+      startWork(q.sid, q.mode, q.text, q.images, q.now);
     } else { // the chat is not on screen: start it quietly (the dot in the chat list shows it works)
       pushThink();
       var m = q.mode, imgs = q.images.length ? q.images : null;
-      ((m === "claude" || m === "auto") ? api.chat_send(q.sid, q.text, imgs, m) : api.job_start(q.sid, q.text, m, imgs)).then(function (r) {
+      ((m === "claude" || m === "auto") ? api.chat_send(q.sid, q.text, imgs, m, !!q.now) : api.job_start(q.sid, q.text, m, imgs, !!q.now)).then(function (r) {
         if (r && r.ok) setRunning(q.sid, true); else toast((r && r.error) || "A queued message could not start.");
       }).catch(noop);
     }
@@ -1835,6 +1832,33 @@
     }).then(function () { if (queue.length || Object.keys(bgWatch).length) qSchedule(1500); });
   }
 
+  /* ---------- work is done: card in the window when another chat is open (Windows notification otherwise) ---------- */
+  var donePop = null, donePopT = 0;
+  window.auraDone = function (sid, title, failed) {
+    if (sid === currentId || !settings.notify) return;
+    if (!donePop) {
+      donePop = document.createElement("div"); donePop.id = "donePop"; donePop.setAttribute("role", "status");
+      document.body.appendChild(donePop);
+    }
+    donePop.innerHTML = '<span class="dp-ic" aria-hidden="true"></span><span class="dp-body"><b class="dp-t"></b><small class="dp-s"></small></span>' +
+      '<button type="button" class="dp-open">Open</button><button type="button" class="dp-x" aria-label="Dismiss">&times;</button>';
+    donePop.classList.toggle("fail", !!failed);
+    donePop.querySelector(".dp-t").textContent = title || "Chat";
+    donePop.querySelector(".dp-s").textContent = failed ? "Atlas couldn't finish this one" : "Atlas finished";
+    function hide() { clearTimeout(donePopT); if (donePop) donePop.classList.remove("show"); }
+    donePop.querySelector(".dp-open").onclick = function () { hide(); window.auraOpenChat(sid); };
+    donePop.querySelector(".dp-x").onclick = hide;
+    donePop.onmouseenter = function () { clearTimeout(donePopT); };
+    donePop.onmouseleave = function () { donePopT = setTimeout(hide, 3000); };
+    void donePop.offsetWidth; donePop.classList.add("show");
+    clearTimeout(donePopT); donePopT = setTimeout(hide, 7000);
+  };
+  window.auraOpenChat = function (sid) {
+    if (!sid) return;
+    if (sid !== currentId) openSession(sid);
+    refreshSessions();
+  };
+
   function send() {
     var text = input.value.trim();
     if (text.charAt(0) === "/" && slashRun(text)) return; // a slash command, not a message
@@ -1864,12 +1888,12 @@
   }
   /* Atlas mode streams from the chat's own background process; the other modes run as a background job.
      Either way the answer is saved into THIS chat, even if you switch to another one meanwhile. */
-  function startWork(sid, m, text, images) {
+  function startWork(sid, m, text, images, now) {
     pushThink();
     var v = attachRun(sid, { kind: (m === "claude" || m === "auto") ? "aura" : "job", elapsed: 0, items: [],
                              phase: m === "polish" ? "polish" : (images.length ? "look" : "think") });
     var imgs = images.length ? images : null;
-    ((m === "claude" || m === "auto") ? api.chat_send(sid, text, imgs, m) : api.job_start(sid, text, m, imgs)).then(function (r) {
+    ((m === "claude" || m === "auto") ? api.chat_send(sid, text, imgs, m, !!now) : api.job_start(sid, text, m, imgs, !!now)).then(function (r) {
       if (!r || !r.ok) { v.fail((r && r.error) || "Atlas could not start. Please try again."); return; }
       if (v.stopped()) api.chat_stop(sid).catch(noop); // Stop was pressed while it was starting
       v.start();
@@ -1894,7 +1918,10 @@
     b.disabled = locked;
     b.title = mode === "auto" ? "Quick never thinks" : mode === "polish" ? "Polish always thinks" : "Click to change how much Atlas thinks";
   }
-  function pushThink() { try { if (api && api.set_think) api.set_think(thinkLevel); } catch (e) {} }
+  function pushThink() {
+    try { if (api && api.set_think) api.set_think(thinkLevel); } catch (e) {}
+    try { if (api && api.set_notify) api.set_notify(!!settings.notify); } catch (e) {}
+  }
   (function initThink() {
     var b = $("thinkBtn"); if (!b) return;
     b.addEventListener("click", function () {
@@ -2667,45 +2694,174 @@
     window.addEventListener("focus", function () { if (Date.now() - last > 2000) load(); });
   })();
 
-  /* ---- app menu (top-left): the same things a File / Help menu would hold ---- */
+  /* ---- app menu (top-left), like Claude's desktop app: File / Edit / View / Help, each opens a sub-menu ---- */
   (function () {
     var btn = $("appMenuBtn"); if (!btn) return;
-    var menu = document.createElement("div"); menu.id = "appMenu"; menu.setAttribute("role", "menu"); menu.hidden = true;
-    var items = [
-      ["New chat", "", function () { $("newChat").click(); }],
-      ["Search chats", "Ctrl+K", function () { $("searchChat").click(); }],
-      ["-"],
-      ["Save this chat as a file", "", function () {
-        if (!api || !currentId) { toast("Open a chat first."); return; }
-        api.export_chat(currentId).then(function (r) { toast((r && r.status) || "Could not save the chat."); }).catch(function () { toast("Could not save the chat."); });
-      }],
-      ["Open chats folder", "", function () { if (api) api.open_chats_folder().then(function (r) { if (r && r.status !== "Opened.") toast(r.status); }).catch(noop); }],
-      ["-"],
-      ["Settings", "", function () { $("settingsBtn").click(); }],
-      ["Help and commands", "/help", function () { helpCard(); }],
-      ["-"],
-      ["Exit Atlas", "", function () { if (api) api.win_close().catch(noop); }]
+    var lastFocus = null, zoom = 1, ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75];
+    try { var z0 = parseFloat(localStorage.getItem("auraZoom")); if (ZOOMS.indexOf(z0) >= 0) zoom = z0; } catch (e) { /* ignore */ }
+    function applyZoom() { document.documentElement.style.zoom = zoom === 1 ? "" : String(zoom); }
+    function setZoom(z, say) {
+      zoom = z; applyZoom();
+      try { localStorage.setItem("auraZoom", String(z)); } catch (e) { /* ignore */ }
+      if (say) toast("Zoom " + Math.round(z * 100) + "%");
+    }
+    function zoomBy(d) { var i = ZOOMS.indexOf(zoom); if (i < 0) i = 4; setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + d))], true); }
+    applyZoom();
+    function saveChat() {
+      if (!api || !currentId) { toast("Open a chat first."); return; }
+      api.export_chat(currentId).then(function (r) { toast((r && r.status) || "Could not save the chat."); }).catch(function () { toast("Could not save the chat."); });
+    }
+    function addFiles() { var fi = $("fileIn"); fi.removeAttribute("accept"); fi.click(); }
+    function edit(cmd) {
+      var el = lastFocus && lastFocus.isConnected ? lastFocus : input;
+      try { el.focus(); } catch (e) { /* ignore */ }
+      var ok = false;
+      try { ok = document.execCommand(cmd); } catch (e) { ok = false; }
+      if (!ok && cmd !== "copy") toast("Use " + { undo: "Ctrl+Z", redo: "Ctrl+Y", cut: "Ctrl+X", selectAll: "Ctrl+A" }[cmd] + " for this here.");
+    }
+    function paste() {
+      var el = lastFocus && lastFocus.isConnected && /^(TEXTAREA|INPUT)$/.test(lastFocus.tagName) ? lastFocus : input;
+      el.focus();
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function (t) {
+          if (!t) return;
+          if (!document.execCommand("insertText", false, t)) {
+            var a = el.selectionStart, b = el.selectionEnd; el.value = el.value.slice(0, a) + t + el.value.slice(b);
+            el.selectionStart = el.selectionEnd = a + t.length; el.dispatchEvent(new Event("input"));
+          }
+        }).catch(function () { toast("Press Ctrl+V to paste."); });
+      } else toast("Press Ctrl+V to paste.");
+    }
+    function about() {
+      var v = ($("version") && $("version").textContent) || "";
+      toast("Atlas " + v.replace(/^\s*v?/i, "v").trim() + " · built by Amar & Arry");
+    }
+    var MENUS = [
+      ["File", [
+        ["New chat", "Ctrl+N", function () { $("newChat").click(); }],
+        ["Add files...", "Ctrl+O", addFiles],
+        ["-"],
+        ["Save chat as file...", "Ctrl+S", saveChat],
+        ["Open chats folder", "", function () { if (api) api.open_chats_folder().then(function (r) { if (r && r.status !== "Opened.") toast(r.status); }).catch(noop); }],
+        ["-"],
+        ["Settings...", "Ctrl+,", function () { $("settingsBtn").click(); }],
+        ["-"],
+        ["Exit Atlas", "Alt+F4", function () { if (api) api.win_close().catch(noop); }]
+      ]],
+      ["Edit", [
+        ["Undo", "Ctrl+Z", function () { edit("undo"); }],
+        ["Redo", "Ctrl+Y", function () { edit("redo"); }],
+        ["-"],
+        ["Cut", "Ctrl+X", function () { edit("cut"); }],
+        ["Copy", "Ctrl+C", function () { edit("copy"); }],
+        ["Paste", "Ctrl+V", paste],
+        ["Select all", "Ctrl+A", function () { edit("selectAll"); }],
+        ["-"],
+        ["Search chats", "Ctrl+K", function () { $("searchChat").click(); }]
+      ]],
+      ["View", [
+        ["Show or hide chats", "Ctrl+B", function () { $("sbToggle").click(); }],
+        ["Show or hide preview", "", function () { var t = $("paneToggle"); if (t) t.click(); }],
+        ["-"],
+        ["Zoom in", "Ctrl+=", function () { zoomBy(1); }],
+        ["Zoom out", "Ctrl+-", function () { zoomBy(-1); }],
+        ["Actual size", "Ctrl+0", function () { setZoom(1, true); }],
+        ["-"],
+        ["Maximize or restore", "F11", function () { toggleMax(); }]
+      ]],
+      ["Help", [
+        ["Help and commands", "/help", function () { helpCard(); }],
+        ["Check for updates", "", function () { $("settingsBtn").click(); }],
+        ["-"],
+        ["About Atlas", "", about]
+      ]]
     ];
-    items.forEach(function (it) {
-      if (it[0] === "-") { var hr = document.createElement("div"); hr.className = "am-sep"; menu.appendChild(hr); return; }
+    var menu = document.createElement("div"); menu.id = "appMenu"; menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", "Atlas menu"); menu.hidden = true;
+    var sub = document.createElement("div"); sub.id = "appSub"; sub.className = "am-subm"; sub.setAttribute("role", "menu"); sub.hidden = true;
+    var tops = [], subOf = -1, hoverT = 0;
+    function itemBtn(label, key) {
       var b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "menuitem");
-      var l = document.createElement("span"); l.textContent = it[0]; b.appendChild(l);
-      if (it[1]) { var k = document.createElement("kbd"); k.textContent = it[1]; b.appendChild(k); }
-      b.addEventListener("click", function () { close(); it[2](); });
-      menu.appendChild(b);
+      var l = document.createElement("span"); l.textContent = label; b.appendChild(l);
+      if (key) { var k = document.createElement("kbd"); k.textContent = key; b.appendChild(k); }
+      return b;
+    }
+    MENUS.forEach(function (m, i) {
+      var b = itemBtn(m[0], ""); b.classList.add("am-top"); b.setAttribute("aria-haspopup", "menu"); b.setAttribute("aria-expanded", "false");
+      var ch = document.createElement("i"); ch.className = "am-chev"; ch.setAttribute("aria-hidden", "true"); b.appendChild(ch);
+      b.addEventListener("mouseenter", function () { clearTimeout(hoverT); hoverT = setTimeout(function () { openSub(i, false); }, 60); });
+      b.addEventListener("click", function () { openSub(i, true); });
+      tops.push(b); menu.appendChild(b);
     });
-    document.body.appendChild(menu);
-    function close() { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+    function openSub(i, focusFirst) {
+      if (menu.hidden) return;
+      if (subOf !== i) {
+        subOf = i; sub.textContent = "";
+        tops.forEach(function (t, j) { t.classList.toggle("on", j === i); t.setAttribute("aria-expanded", j === i ? "true" : "false"); });
+        MENUS[i][1].forEach(function (it) {
+          if (it[0] === "-") { var hr = document.createElement("div"); hr.className = "am-sep"; sub.appendChild(hr); return; }
+          var b = itemBtn(it[0], it[1]);
+          b.addEventListener("click", function () { closeAll(); it[2](); });
+          sub.appendChild(b);
+        });
+        sub.hidden = false;
+        var r = tops[i].getBoundingClientRect(), mr = menu.getBoundingClientRect(), w = sub.offsetWidth, h = sub.offsetHeight;
+        var left = mr.right + 4; if (left + w > window.innerWidth - 8) left = Math.max(8, mr.left - w - 4);
+        var top = Math.max(8, Math.min(r.top - 5, window.innerHeight - h - 8));
+        sub.style.left = left + "px"; sub.style.top = top + "px";
+      }
+      if (focusFirst) { var f = sub.querySelector("button"); if (f) f.focus(); }
+    }
+    function closeSub() { subOf = -1; sub.hidden = true; tops.forEach(function (t) { t.classList.remove("on"); t.setAttribute("aria-expanded", "false"); }); }
+    function closeAll() { closeSub(); menu.hidden = true; btn.setAttribute("aria-expanded", "false"); }
     function open() {
       var r = btn.getBoundingClientRect();
       menu.style.left = Math.max(8, r.left) + "px"; menu.style.top = (r.bottom + 6) + "px";
       menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+      tops[0].focus();
     }
-    btn.addEventListener("mousedown", function (e) { e.stopPropagation(); }); // a click here must not drag the window
-    btn.addEventListener("click", function (e) { e.stopPropagation(); menu.hidden ? open() : close(); });
-    document.addEventListener("mousedown", function (e) { if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) close(); });
-    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !menu.hidden) { close(); e.stopPropagation(); } }, true);
-    window.addEventListener("blur", close);
+    function moveIn(list, d) {
+      var items = Array.prototype.slice.call(list.querySelectorAll("button")), i = items.indexOf(document.activeElement);
+      if (items.length) items[(i + d + items.length) % items.length].focus();
+    }
+    menu.addEventListener("keydown", function (e) {
+      var i = tops.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); moveIn(menu, 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); moveIn(menu, -1); }
+      else if ((e.key === "ArrowRight" || e.key === "Enter" || e.key === " ") && i >= 0) { e.preventDefault(); openSub(i, true); }
+    });
+    sub.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown") { e.preventDefault(); moveIn(sub, 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); moveIn(sub, -1); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); var t = tops[subOf]; closeSub(); if (t) t.focus(); }
+    });
+    sub.addEventListener("mouseenter", function () { clearTimeout(hoverT); });
+    document.body.appendChild(menu); document.body.appendChild(sub);
+    btn.addEventListener("mousedown", function (e) { e.stopPropagation(); lastFocus = document.activeElement; }); // a click here must not drag the window
+    btn.addEventListener("click", function (e) { e.stopPropagation(); menu.hidden ? open() : closeAll(); });
+    document.addEventListener("mousedown", function (e) {
+      if (!menu.hidden && !menu.contains(e.target) && !sub.contains(e.target) && !btn.contains(e.target)) closeAll();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !menu.hidden) {
+        e.stopPropagation(); e.preventDefault();
+        if (!sub.hidden && sub.contains(document.activeElement)) { var t = tops[subOf]; closeSub(); if (t) t.focus(); }
+        else { closeAll(); btn.focus(); }
+        return;
+      }
+      /* the shortcuts shown in the menu */
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return;
+      var k = (e.key || "").toLowerCase(), act = null;
+      if (k === "n" && !e.shiftKey) act = function () { $("newChat").click(); };
+      else if (k === "o" && !e.shiftKey) act = addFiles;
+      else if (k === "s" && !e.shiftKey) act = saveChat;
+      else if (k === ",") act = function () { $("settingsBtn").click(); };
+      else if (k === "=" || k === "+") act = function () { zoomBy(1); };
+      else if (k === "-" || k === "_") act = function () { zoomBy(-1); };
+      else if (k === "0") act = function () { setZoom(1, true); };
+      if (act) { e.preventDefault(); closeAll(); act(); }
+    }, true);
+    document.addEventListener("keydown", function (e) { if (e.key === "F11") { e.preventDefault(); toggleMax(); } });
+    window.addEventListener("blur", closeAll);
   })();
   $("splash").addEventListener("mousedown", dragWin); // the loading screen covers the title bar: it can still move the window
   document.querySelector("#sidebar .brand").addEventListener("mousedown", dragWin);
@@ -2849,7 +3005,7 @@
     if (!api) { toast("One moment, still loading."); return; }
     newChat().then(freshStart); // the chat you leave keeps working in the background
   });
-  $("attachBtn").addEventListener("click", function () { $("fileIn").click(); });
+  $("attachBtn").addEventListener("click", function () { var fi = $("fileIn"); fi.removeAttribute("accept"); fi.click(); }); // any file
   $("fileIn").addEventListener("change", function () { addFiles($("fileIn").files); $("fileIn").value = ""; focusInputSoon(); });
   $("fileIn").addEventListener("cancel", focusInputSoon);
   document.addEventListener("paste", function (e) {
@@ -2872,7 +3028,7 @@
     api.term_restart().then(function () { term.reset(); return api.term_start(term.cols, term.rows); }).catch(noop);
   });
   /* ---------- settings ---------- */
-  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startMode: "claude", speak: false };
+  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startMode: "claude", speak: false, notify: true };
   var settings = (function () {
     var o = {}, k;
     try { o = JSON.parse(localStorage.getItem("auraSettings") || "{}") || {}; } catch (e) { o = {}; }
@@ -3243,6 +3399,7 @@
       '<section class="set-sec"><h4>Chat</h4>' +
         '<div class="set-row"><div class="t"><b>Enter sends the message</b><small>Off: Enter makes a new line and Ctrl+Enter sends.</small></div><button type="button" class="sw" id="setEnter" role="switch" aria-label="Enter sends the message"></button></div>' +
         '<div class="set-row"><div class="t"><b>Read answers aloud</b><small>Atlas speaks every new answer. The speaker button on an answer works any time.</small></div><button type="button" class="sw" id="setSpeak" role="switch" aria-label="Read answers aloud"></button></div>' +
+        '<div class="set-row"><div class="t"><b>Notify me when Atlas finishes</b><small>A Windows notification when a task is done while Atlas is in the background. Click it to open the chat.</small></div><button type="button" class="sw" id="setNotify" role="switch" aria-label="Notify me when Atlas finishes"></button></div>' +
         '<div class="set-row"><div class="t"><b>Start Atlas in mode</b><small>The mode that is picked when Atlas opens.</small></div><select class="set-select" id="setMode" aria-label="Start mode"></select></div></section>' +
       '<section class="set-sec"><h4>Memory</h4><p class="mem-note">What Atlas remembers about you in every chat. Tell Atlas “remember …” or add it here.</p>' +
         '<div class="mem-list" id="setMem"></div>' +
@@ -3312,7 +3469,7 @@
       b.addEventListener("click", function () { settings[key] = !settings[key]; saveSettings(); applySettings(); paint(); });
       paint();
     }
-    toggle("setCalm", "calm"); toggle("setEnter", "enterSends"); toggle("setSpeak", "speak"); paintSeg();
+    toggle("setCalm", "calm"); toggle("setEnter", "enterSends"); toggle("setSpeak", "speak"); toggle("setNotify", "notify"); paintSeg();
     var tseg = q("setTheme"), TH = window.auraTheme;
     function paintTheme() { Array.prototype.forEach.call(tseg.children, function (b) { var on = TH && b.dataset.v === TH.get(); b.classList.toggle("on", !!on); b.setAttribute("aria-pressed", on ? "true" : "false"); }); }
     [["auto", "System"], ["light", "Light"], ["dark", "Dark"]].forEach(function (o) {
