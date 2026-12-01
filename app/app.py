@@ -100,8 +100,8 @@ BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrom
 
 NOT_SET_UP = ("Atlas's main helper is not installed on this PC yet. Double-click install.bat in the Atlas folder "
               "to finish the setup, then restart Atlas.")
-NOT_SIGNED_IN = ("Atlas is not signed in on this PC yet. Use the sign-in / terminal button in Atlas (or run install.bat "
-                 "again), sign in with your account, then try again.")
+NOT_SIGNED_IN = ("Your Atlas sign-in has run out. A sign-in window has opened: sign in there with your account "
+                 "(it opens your browser), then send your message again.")
 TRY_AGAIN = "Atlas could not finish this one. Please try again."
 CANT_START = "Atlas could not start. Please try again in a moment."
 INTERNAL_ERROR = "Something went wrong inside Atlas. Please try again."
@@ -233,7 +233,47 @@ def _needs_login(text: str) -> bool:
     """A short error saying the Claude login is missing/expired (long texts are real answers, never matched)."""
     low = (text or "").lower()
     return len(low) < 600 and any(k in low for k in (
-        "run /login", "not logged in", "invalid api key", "please log in", "oauth token has expired"))
+        "run /login", "not logged in", "invalid api key", "please log in", "oauth token has expired",
+        "failed to authenticate", "session expired", "could not be refreshed", "authentication_error",
+        "token has expired", "invalid bearer token"))
+
+
+_SIGN_IN_AT = [0.0]
+
+
+def _start_sign_in() -> None:
+    """Login missing/expired: open ONE sign-in window (`claude auth login`, uses the browser), at most every 3 minutes.
+    A ready-made copy's built-in key (claude_token.txt) that stopped working is set aside, so the new sign-in wins."""
+    import time as _t
+    if _t.time() - _SIGN_IN_AT[0] < 180:
+        return
+    _SIGN_IN_AT[0] = _t.time()
+    try:
+        tok = ROOT / "claude_token.txt"
+        if tok.exists():
+            tok.replace(ROOT / "claude_token_old.txt")
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        env = _clean_env()
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        subprocess.Popen(["cmd", "/c", "title Atlas sign-in && echo Sign in to Atlas in your browser... && claude auth login"
+                          " && echo. && echo Signed in. You can close this window and send your message again. && pause"],
+                         cwd=str(ROOT), env=env, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        _log("sign-in window opened")
+    except Exception as exc:
+        _log("sign-in window failed: " + repr(exc))
+
+
+def _check_login_at_start() -> None:
+    """At startup: if Claude says we are not signed in (or the login ran out), open the sign-in window right away."""
+    try:
+        r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30,
+                           env=_clean_env(), creationflags=NO_WINDOW, encoding="utf-8", errors="replace")
+        out = (r.stdout or "") + (r.stderr or "")
+        if '"loggedIn": false' in out or (r.returncode != 0 and _needs_login(out)):
+            _log("startup: not signed in")
+            _start_sign_in()
+    except Exception as exc:
+        _log("startup login check skipped: " + repr(exc))
 
 
 def _friendly(text: str) -> str:
@@ -243,6 +283,7 @@ def _friendly(text: str) -> str:
     short = len(low) < 600   # error messages are short; long texts are real answers
     if _needs_login(text):
         _log("claude not signed in: " + text[-500:])
+        _start_sign_in()
         return NOT_SIGNED_IN
     if short and "ollama" in low and "not found" in low and "model" in low:
         _log("local model missing: " + text[-500:])
@@ -547,11 +588,11 @@ def run_claude(prompt, model, extra=None, timeout=1800, should_stop=None, effort
             return "Atlas took too long ({} minutes) and stopped. Try a smaller request.".format(int(timeout // 60))
         out = (out or "").strip()
         if out:
-            return NOT_SIGNED_IN if _needs_login(out) else _friendly(out)
+            return _friendly(out)
         err = (err or "").strip()
         if err:
             _log("claude -p stderr (exit {}): {}".format(code, err[-3000:]))
-            return NOT_SIGNED_IN if _needs_login(err) else TRY_AGAIN
+            return _friendly(err) if _needs_login(err) else TRY_AGAIN
         return "No answer."
     except Exception as exc:
         _log("run_claude failed: " + repr(exc))
@@ -3097,7 +3138,7 @@ class Api:
             for ev in events:
                 if ev.get("t") == "done" and ev.get("error"):
                     raw_text = ev.get("text", "")
-                    ev["text"] = NOT_SIGNED_IN if _needs_login(raw_text) else (_friendly(raw_text) or TRY_AGAIN)
+                    ev["text"] = _friendly(raw_text) or TRY_AGAIN
                 elif ev.get("t") == "tool":
                     try:
                         kind = tool_kind_from_line(line)
@@ -3198,6 +3239,8 @@ class Api:
                 if partial:
                     self._save_reply(sid, partial)
                 login = any(_needs_login(n) for n in noise)
+                if login:
+                    _start_sign_in()
                 msg = NOT_SIGNED_IN if login else "Atlas stopped unexpectedly. Please send your message again."
                 self._save_answer(sid, msg, "App")
                 st["busy"] = False
@@ -3389,6 +3432,8 @@ class Api:
                     self._stop_chat(sid)
             else:
                 err = NOT_SIGNED_IN if st and any(_needs_login(n) for n in st.get("noise", [])) else CANT_START
+                if err == NOT_SIGNED_IN:
+                    _start_sign_in()
                 self._save_answer(sid, err, "App")
                 return {"ok": False, "error": err}
             if used_summary:
@@ -4584,6 +4629,7 @@ def main() -> None:
     except Exception:
         pass
     _use_bundled_claude()
+    threading.Thread(target=_check_login_at_start, daemon=True).start()
     for folder in (CHATS_DIR, LOG_FILE.parent):  # a fresh install has neither
         try:
             folder.mkdir(parents=True, exist_ok=True)
