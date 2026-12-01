@@ -1436,3 +1436,46 @@ body.win-max .start-chip svg { width: 14px !important; height: 14px !important; 
 
 /* cloud-only copy: one mode, so no mode buttons */
 body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
+
+/* ===== 2026-12-01 five features: pin/rename chats, saved prompts, preview page tabs, drop on site, preview tips ===== */
+.session .row-act { flex: none; width: 22px; height: 22px; display: none; place-items: center; padding: 0; border: 0; background: none; color: var(--dim); cursor: pointer; border-radius: 4px; }
+.session:hover .row-act, .session:focus-within .row-act { display: grid; }
+.session .row-act:hover, .session .row-act:focus-visible { color: var(--text, var(--hi)); background: var(--hover); }
+.session .row-act svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.session .pin-mark { width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; fill: none; stroke: var(--acc); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.session.pinned + .session:not(.pinned) { margin-top: 8px; }
+.session.renaming .row-act, .session.renaming .del, .session.renaming .run-dot { display: none !important; }
+.session .ren-input { flex: 1; min-width: 0; font: inherit; color: var(--text, var(--hi)); background: transparent; border: 1px solid var(--acc); border-radius: 4px; padding: 1px 6px; outline: none; }
+.hv-pin.on { opacity: .85; color: var(--acc); }
+
+.pv-pages { display: flex; gap: 2px; padding: 2px 8px 0; flex: none; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+.pv-pages[hidden], #preview:not(.is-site) .pv-pages { display: none; }
+.pv-page { flex: none; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 11px 6px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--dim); font: inherit; font-size: 12px; cursor: pointer; text-transform: capitalize; }
+.pv-page:hover { color: var(--text, var(--hi)); }
+.pv-page.on { color: var(--text, var(--hi)); border-bottom-color: var(--acc); }
+.pv-page:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+
+.pv-drop { position: absolute; inset: 8px; border-radius: 10px; z-index: 6; display: none; place-items: center; padding: 24px; border: 2px dashed var(--acc); background: color-mix(in srgb, var(--bg) 86%, transparent); transition: background .15s ease; }
+#preview.drop-on .pv-drop { display: grid; }
+.pv-drop.hot { background: color-mix(in srgb, var(--acc) 16%, var(--bg)); }
+.pvd-in { display: grid; justify-items: center; gap: 7px; max-width: 290px; text-align: center; color: var(--text, var(--hi)); pointer-events: none; }
+.pvd-in svg { width: 34px; height: 34px; fill: none; stroke: var(--acc); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pvd-in strong { font-size: 14px; }
+.pvd-in span { font-size: 12px; line-height: 1.45; color: var(--dim); }
+
+.pv-tips { margin: 2px 0 8px; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--dim); text-align: left; }
+.pv-tips li::before { content: "Â·"; margin-right: 7px; color: var(--acc); font-weight: 700; }
+
+.tpl-body { max-height: 46vh; overflow-y: auto; }
+.tpl-row { display: flex; align-items: center; gap: 4px; }
+.tpl-use { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; padding: 5px 6px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tpl-use:hover, .tpl-use:focus-visible { background: var(--hover); }
+.tpl-use .sl-n { flex: none; }
+.tpl-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.tpl-x { flex: none; width: 24px; height: 24px; border: 0; border-radius: 4px; background: none; color: var(--dim); font-size: 15px; line-height: 1; cursor: pointer; }
+.tpl-x:hover, .tpl-x:focus-visible { color: var(--danger); background: var(--danger-soft); }
+.tpl-empty { padding: 2px 0 6px; color: var(--dim); }
+.tpl-form { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.tpl-form input, .tpl-form textarea { font: inherit; font-size: 13px; color: var(--text, var(--hi)); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; outline: none; resize: vertical; }
+.tpl-form input:focus, .tpl-form textarea:focus { border-color: var(--acc); }
+.tpl-form .set-btn { justify-self: end; }

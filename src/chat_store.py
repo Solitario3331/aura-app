@@ -136,10 +136,12 @@ def list_sessions(d, include_empty=True, with_time=False) -> list:
             updated = mtime_ns
             created = mtime_ns
         proj = data.get("project") if isinstance(data.get("project"), str) else ""
-        items.append({"id": sid, "title": data.get("title", "New chat"), "_u": updated, "_c": created, "_p": proj})
+        items.append({"id": sid, "title": data.get("title", "New chat"), "_u": updated, "_c": created, "_p": proj,
+                      "_pin": data.get("pinned") is True})
     items.sort(key=lambda x: (x["_u"], x["_c"]), reverse=True)
     if with_time:
-        return [{"id": x["id"], "title": x["title"], "updated": x["_u"], "project": x["_p"]} for x in items]
+        return [{"id": x["id"], "title": x["title"], "updated": x["_u"], "project": x["_p"], "pinned": x["_pin"]}
+                for x in items]
     return [{"id": x["id"], "title": x["title"]} for x in items]
 
 

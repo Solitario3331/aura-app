@@ -561,6 +561,7 @@
     if (role !== "user") { var sp = actBtn("speak", "Read aloud", ICO.speak, function () { speakText(rawOf(b), sp); }); acts.appendChild(sp); }
     acts.appendChild(actBtn("reply", "Reply to this message", ICO.reply, function () { quoteReply(b); }));
     if (role === "user") acts.appendChild(actBtn("edit", "Edit and send again", ICO.edit, function () { editMessage(b); }));
+    if (role === "user") acts.appendChild(actBtn("savetpl", "Save as a reusable prompt", '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-4-5 4z"/></svg>', function () { saveAsTemplate(rawOf(b)); }));
     else acts.appendChild(actBtn("regen", "Try again (another answer)", ICO.redo, tryAgain));
   }
   function ownCopy(b) {
@@ -938,16 +939,72 @@
     del.title = "Delete chat";
     del.setAttribute("aria-label", "Delete chat " + title);
     del.addEventListener("click", function (e) { e.stopPropagation(); deleteChat(s); });
+    if (s.pinned) { row.classList.add("pinned"); span.insertAdjacentHTML("afterbegin", ICO_PIN.replace("<svg ", '<svg class="pin-mark" ')); }
     row.appendChild(span);
     row.appendChild(dot);
+    row.appendChild(rowBtn("pin-b", s.pinned ? "Unpin chat" : "Pin chat to the top", ICO_PIN, function () { pinChat(s); }));
+    row.appendChild(rowBtn("ren-b", "Rename chat (F2)", ICO_REN, function () { renameInline(row, span, s); }));
     row.appendChild(del);
+    row.addEventListener("dblclick", function (e) { if (s.id === currentId && !row.classList.contains("renaming")) { e.preventDefault(); renameInline(row, span, s); } });
     row.addEventListener("click", function () { if (s.id !== currentId) openSession(s.id); });
     row.addEventListener("keydown", function (e) {
       if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }
+      if (e.target === row && e.key === "F2") { e.preventDefault(); renameInline(row, span, s); }
     });
     return row;
   }
+  /* ---------- pin + rename chats ---------- */
+  var renamingId = null;
+  var ICO_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6"/></svg>';
+  var ICO_REN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/></svg>';
+  function rowBtn(cls, label, svg, fn) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "row-act " + cls; b.title = label; b.setAttribute("aria-label", label);
+    b.innerHTML = svg; b.addEventListener("click", function (e) { e.stopPropagation(); fn(); });
+    return b;
+  }
+  function curSession() { return sessions.filter(function (x) { return x.id === currentId; })[0] || null; }
+  function pinChat(s) {
+    if (!api || !api.set_pinned) { toast("One moment, still loading."); return; }
+    api.set_pinned(s.id, !s.pinned).then(function (r) {
+      if (!r || !r.ok) { toast("Could not pin this chat."); return; }
+      toast(r.pinned ? "Pinned to the top." : "Unpinned.");
+      refreshSessions();
+    }).catch(function () { toast("Could not pin this chat."); });
+  }
+  function renameChat(sid, name) {
+    if (!api || !api.rename_chat) { toast("One moment, still loading."); return Promise.resolve(false); }
+    return api.rename_chat(sid, name).then(function (r) {
+      if (!r || !r.ok) { toast((r && r.status) || "Could not rename the chat."); renderSessions(); return false; }
+      return refreshSessions().then(function () { return true; });
+    }).catch(function () { toast("Could not rename the chat."); renderSessions(); return false; });
+  }
+  function renameInline(row, span, s) {
+    if (!api || !api.rename_chat || renamingId) return;
+    renamingId = s.id;
+    var box = document.createElement("input");
+    box.type = "text"; box.className = "ren-input"; box.value = s.title || ""; box.maxLength = 60; box.spellcheck = false;
+    box.setAttribute("aria-label", "New name for this chat");
+    span.hidden = true; row.classList.add("renaming");
+    row.insertBefore(box, span.nextSibling);
+    var done = false;
+    function finish(save) {
+      if (done) return;
+      done = true; renamingId = null;
+      var v = box.value.replace(/\s+/g, " ").trim();
+      if (save && v && v !== s.title) renameChat(s.id, v); else renderSessions();
+    }
+    box.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    box.addEventListener("blur", function () { finish(true); });
+    box.addEventListener("click", function (e) { e.stopPropagation(); });
+    box.addEventListener("dblclick", function (e) { e.stopPropagation(); });
+    box.focus(); box.select();
+  }
   function renderSessions() {
+    if (renamingId) return; // never rebuild the list under the rename box
     var list = $("sessionList"), frag = document.createDocumentFragment();
     var lbl = document.querySelector(".side-label");
     // remember which chat row had keyboard focus, so a refresh does not throw the focus away
@@ -959,9 +1016,10 @@
       e.className = "empty"; e.textContent = "No chats yet";
       frag.appendChild(e);
     } else {
-      var visible = showAllChats ? sessions : sessions.slice(0, RECENT);
+      var pins = sessions.filter(function (x) { return x.pinned; }), rest = sessions.filter(function (x) { return !x.pinned; });
+      var visible = pins.concat(showAllChats ? rest : rest.slice(0, RECENT));
       if (!showAllChats) { // keep the open chat visible even if it is an older one
-        for (var k = RECENT; k < sessions.length; k++) if (sessions[k].id === currentId) { visible = visible.concat([sessions[k]]); break; }
+        for (var k = RECENT; k < rest.length; k++) if (rest[k].id === currentId) { visible = visible.concat([rest[k]]); break; }
       }
       visible.forEach(function (s) { frag.appendChild(sessionRow(s)); });
       if (sessions.length > 0) frag.appendChild(moreButton(list));
@@ -1016,6 +1074,7 @@
       if (pf === NOPROJ ? s.project : (pf && s.project !== pf)) return false;
       return !q || (s.title || "").toLowerCase().indexOf(q) >= 0 || hits[s.id];
     });
+    rows = rows.filter(function (x) { return x.pinned; }).concat(rows.filter(function (x) { return !x.pinned; }));
     hvw.count.textContent = q ? rows.length + " of " + sessions.length + " chats" : sessions.length + (sessions.length === 1 ? " chat" : " chats");
     list.textContent = "";
     if (!rows.length) {
@@ -1025,7 +1084,7 @@
     }
     var lastGroup = "";
     rows.forEach(function (s, i) {
-      var title = s.title || "New chat", ms = s.updated ? s.updated / 1e6 : 0, g = histGroup(ms);
+      var title = s.title || "New chat", ms = s.updated ? s.updated / 1e6 : 0, g = s.pinned ? "Pinned" : histGroup(ms);
       if (g !== lastGroup) {
         lastGroup = g;
         var gh = document.createElement("div"); gh.className = "hv-group"; gh.textContent = g; list.appendChild(gh);
@@ -1048,6 +1107,18 @@
       mv.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
       mv.addEventListener("click", function (ev) { ev.stopPropagation(); askProject(s.id, s.project); });
       r.appendChild(mv);
+      var pn = document.createElement("button"); pn.type = "button"; pn.className = "hv-mv hv-pin" + (s.pinned ? " on" : "");
+      pn.title = s.pinned ? "Unpin" : "Pin to the top"; pn.setAttribute("aria-label", (s.pinned ? "Unpin " : "Pin ") + title); pn.innerHTML = ICO_PIN;
+      pn.addEventListener("click", function (ev) { ev.stopPropagation(); pinChat(s); });
+      r.appendChild(pn);
+      var rn = document.createElement("button"); rn.type = "button"; rn.className = "hv-mv hv-ren"; rn.title = "Rename";
+      rn.setAttribute("aria-label", "Rename " + title); rn.innerHTML = ICO_REN;
+      rn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var v = window.prompt("New name for this chat", title);
+        if (v !== null && v.trim() && v.trim() !== title) renameChat(s.id, v);
+      });
+      r.appendChild(rn);
       var del = document.createElement("button"); del.type = "button"; del.className = "hv-del"; del.textContent = "×";
       del.title = "Delete chat"; del.setAttribute("aria-label", "Delete chat " + title);
       del.addEventListener("click", function (ev) { ev.stopPropagation(); deleteChat(s); });
@@ -1204,6 +1275,86 @@
     }).then(function () { if (currentId === id) messagesEl.classList.remove("loading"); }); // an older, slower load must not end a newer one
   }
   /* ---------- slash commands (like the terminal): type / to see them ---------- */
+  /* ---------- export + saved prompts (templates) ---------- */
+  function exportChatAs(fmt) {
+    if (!api || !currentId) { toast("Open a chat first."); return; }
+    fmt = String(fmt || "").toLowerCase().trim();
+    if (fmt && ["pdf", "word", "docx", "text", "txt"].indexOf(fmt) < 0) { toast("Use /export pdf, /export word or /export text."); return; }
+    api.export_chat(currentId, fmt).then(function (r) { toast((r && r.status) || "Could not save the chat."); })
+      .catch(function () { toast("Could not save the chat."); });
+  }
+  var tpls = [], tplLoaded = false, tplCardBody = null;
+  function tplLoad(force) {
+    if (!api || !api.templates_list || (tplLoaded && !force)) return;
+    tplLoaded = true;
+    api.templates_list().then(function (l) {
+      tpls = l || [];
+      if (slashEl) slashShow();
+      if (tplCardBody) tplPaint();
+    }).catch(function () { tplLoaded = false; });
+  }
+  function tplFind(name) {
+    name = String(name || "").toLowerCase();
+    return tpls.filter(function (t) { return t.name === name; })[0] || null;
+  }
+  function cleanSent(t) { return String(t || "").replace(/^\(edited\) /, "").replace(/\nAttached: [^\n]*$/, "").trim(); }
+  function tplSave(name, text) {
+    if (!api || !api.template_add) { toast("One moment, still loading."); return Promise.resolve(false); }
+    return api.template_add(name, text).then(function (r) {
+      if (!r || !r.ok) { toast((r && r.status) || "Could not save the prompt."); return false; }
+      tpls = r.list || tpls; tplLoaded = true;
+      if (tplCardBody) tplPaint();
+      toast("Saved. Type /" + r.name + " to use it again.");
+      return true;
+    }).catch(function () { toast("Could not save the prompt."); return false; });
+  }
+  function saveAsTemplate(text) {
+    text = cleanSent(text);
+    if (!text) { toast("Nothing to save."); return; }
+    var guess = text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").trim().split(/\s+/).slice(0, 3).join("-");
+    var name = window.prompt("Name for this prompt. Later, type /name to put it in the box again.", guess || "my-prompt");
+    if (name === null) return;
+    tplSave(name, text);
+  }
+  function tplCard() {
+    tplLoad(true);
+    tplCardBody = showCard("Saved prompts", function (b) { b.classList.add("tpl-body"); });
+    tplPaint();
+  }
+  function tplPaint() {
+    var b = tplCardBody;
+    if (!b || !b.isConnected) { tplCardBody = null; return; }
+    b.textContent = "";
+    if (!tpls.length) {
+      var e = document.createElement("div"); e.className = "tpl-empty";
+      e.textContent = "No saved prompts yet. Add one below, or type /save <name> to save your last message.";
+      b.appendChild(e);
+    }
+    tpls.forEach(function (t) {
+      var row = document.createElement("div"); row.className = "tpl-row";
+      var use = document.createElement("button"); use.type = "button"; use.className = "tpl-use"; use.title = "Put this prompt in the box";
+      var n = document.createElement("span"); n.className = "sl-n"; n.textContent = "/" + t.name;
+      var d = document.createElement("span"); d.className = "tpl-txt"; d.textContent = t.text.replace(/\s+/g, " ");
+      use.appendChild(n); use.appendChild(d);
+      use.addEventListener("click", function () { cardClose(); tplCardBody = null; putInInput(t.text); });
+      var x = document.createElement("button"); x.type = "button"; x.className = "tpl-x"; x.textContent = "×";
+      x.title = "Delete this prompt"; x.setAttribute("aria-label", "Delete prompt " + t.name);
+      x.addEventListener("click", function () {
+        api.template_remove(t.name).then(function (r) { tpls = (r && r.list) || tpls; tplPaint(); }).catch(noop);
+      });
+      row.appendChild(use); row.appendChild(x); b.appendChild(row);
+    });
+    var f = document.createElement("form"); f.className = "tpl-form";
+    f.innerHTML = '<input class="tpl-name" type="text" maxlength="30" placeholder="Name, like blog-post" aria-label="Prompt name" spellcheck="false" autocomplete="off">' +
+      '<textarea class="tpl-text" rows="2" maxlength="4000" placeholder="The prompt you want to reuse" aria-label="Prompt text"></textarea>' +
+      '<button type="submit" class="set-btn">Save prompt</button>';
+    f.addEventListener("keydown", function (e) { e.stopPropagation(); if (e.key === "Escape") { cardClose(); tplCardBody = null; focusInput(); } });
+    f.addEventListener("submit", function (e) {
+      e.preventDefault();
+      tplSave(f.querySelector(".tpl-name").value, f.querySelector(".tpl-text").value);
+    });
+    b.appendChild(f);
+  }
   var SLASH = [
     { n: "btw", a: "<question>", d: "Ask a quick side question. Your chat and any running work stay untouched.", args: true },
     { n: "new", al: ["clear"], d: "Start a new chat" },
@@ -1215,7 +1366,11 @@
     { n: "schedule", al: ["remind"], d: "See or add reminders and scheduled tasks" },
     { n: "pictures", al: ["gallery", "images"], d: "See all pictures Atlas made" },
     { n: "undo", d: "Undo the file changes of Atlas's last task" },
-    { n: "export", d: "Save this chat as a file" },
+    { n: "export", a: "pdf | word | text", d: "Save this chat as PDF, Word or text", args: true },
+    { n: "rename", a: "<new name>", d: "Rename this chat", args: true },
+    { n: "pin", d: "Pin this chat to the top (or unpin it)" },
+    { n: "templates", al: ["prompts", "template"], d: "Your saved prompts: use, add or delete them" },
+    { n: "save", a: "<name>", d: "Save your last message as a reusable prompt", args: true },
     { n: "preview", d: "Open or close the preview" },
     { n: "settings", d: "Open settings" },
     { n: "stop", d: "Stop what Atlas is doing" },
@@ -1309,9 +1464,19 @@
       if (!b) { toast("Nothing to copy yet."); return; }
       copyText(rawOf(b)).then(function () { toast("Copied Atlas's last answer."); });
     },
-    "export": function () {
-      if (!api || !currentId) { toast("Open a chat first."); return; }
-      api.export_chat(currentId).then(function (r) { toast((r && r.status) || "Could not save the chat."); }).catch(function () { toast("Could not save the chat."); });
+    "export": function (arg) { exportChatAs(arg); },
+    rename: function (arg) {
+      if (!api || !currentId || !curSession()) { toast("Send a message first, then you can rename the chat."); return; }
+      if (!arg) { toast("Type the new name after /rename."); return; }
+      renameChat(currentId, arg).then(function (ok) { if (ok) toast("Chat renamed."); });
+    },
+    pin: function () { var s = curSession(); if (!s) { toast("Send a message first, then you can pin the chat."); return; } pinChat(s); },
+    templates: function () { tplCard(); },
+    save: function (arg) {
+      var all = messagesEl.querySelectorAll(".msg.user .bubble"), b = all[all.length - 1];
+      if (!b) { toast("Send a message first; /save keeps your last message."); return; }
+      if (!arg) { toast("Type a name after /save, like: /save blog-post"); return; }
+      tplSave(arg, cleanSent(rawOf(b)));
     },
     preview: function () { $("paneToggle").click(); },
     settings: function () { openSettings(); },
@@ -1339,6 +1504,8 @@
   }
   /* returns true when the text was a command (it is then never sent as a message) */
   function slashRun(text) {
+    var tm = /^\/([A-Za-z0-9_-]+)\s*$/.exec(text), tp = tm && !slashFind(tm[1]) ? tplFind(tm[1]) : null;
+    if (tp) { slashHide(); putInInput(tp.text); toast("Your prompt /" + tp.name + " is in the box. Change it if you like, then press Enter."); return true; }
     var m = /^\/([A-Za-z]+)(?:\s+([\s\S]*))?$/.exec(text);
     if (!m) return false; // "/usr/bin ..." and normal text go through as messages
     if (m[1].toLowerCase() === "updatedemo") { input.value = ""; autoGrow(); slashHide(); updDemoRun(); return true; }
@@ -1358,14 +1525,19 @@
   var slashEl = null, slashItems = [], slashSel = 0;
   function slashHide() { if (slashEl) { slashEl.remove(); slashEl = null; } slashItems = []; slashSel = 0; }
   function slashPick(c) { // fills the command; runs it straight away when it needs no extra words
+    if (c.tpl) { slashHide(); putInInput(c.tpl.text); return; }
     if (c.args) { input.value = "/" + c.n + " "; input.dispatchEvent(new Event("input")); focusInput(); }
     else { input.value = "/" + c.n; slashHide(); send(); }
   }
   function slashShow() {
-    var m = /^\/([A-Za-z]*)$/.exec(input.value);
+    var m = /^\/([A-Za-z0-9_-]*)$/.exec(input.value);
     if (!m) { slashHide(); return; }
     var q = m[1].toLowerCase();
     slashItems = SLASH.filter(function (c) { return !q || c.n.indexOf(q) === 0 || (c.al || []).some(function (a) { return a.indexOf(q) === 0; }); });
+    tplLoad();
+    slashItems = slashItems.concat(tpls.filter(function (t) { return !q || t.name.indexOf(q) === 0; }).map(function (t) {
+      return { n: t.name, d: "Saved prompt · " + t.text.replace(/\s+/g, " ").slice(0, 70), tpl: t };
+    }));
     if (!slashItems.length) { slashHide(); return; }
     if (slashSel >= slashItems.length) slashSel = 0;
     if (!slashEl) {
@@ -2447,9 +2619,12 @@
       return;
     }
     var same = lastSite && lastSite.path === r.path;
+    if (!same) sitePage = "";
     lastSite = r;
     if (currentId && api && r.path) api.remember_site(currentId, r.path).catch(noop);
-    navigate(r.url + "?t=" + Date.now(), !same);
+    var target = same && sitePage && sitePage.toLowerCase() !== String(r.name || "").toLowerCase() ? r.url.replace(/[^\/]*$/, "") + encPath(sitePage) : r.url;
+    navigate(target + "?t=" + Date.now(), !same);
+    loadPages();
   }
   var siteCheckBusy = false, siteCheckAgain = null; // one check at a time; a request meanwhile runs right after
   function checkSite(since) {
@@ -2468,7 +2643,8 @@
       if (r && r.found) showSite(r, true); else toast("No website found yet. Ask Atlas to build one.");
     }).catch(function () { toast("Could not look for a website."); });
   }
-  function showingSite() { return lastSite && curUrl.indexOf(lastSite.url) === 0; }
+  function siteBase() { return lastSite ? String(lastSite.url).replace(/[^\/]*$/, "") : ""; }
+  function showingSite() { return lastSite && curUrl.indexOf(siteBase()) === 0; }
   function openBrowser() {
     if (showingSite()) { showSite(lastSite, true); return; }
     if (curUrl) { navigate(curUrl, false); return; }
@@ -2499,6 +2675,19 @@
       '<button type="button" class="ps-auto" id="psAuto" title="Reload by itself when the site changes"><i aria-hidden="true"></i><span>Auto</span></button>';
     bar.innerHTML = html;
     pane.insertBefore(bar, pane.querySelector(".pv-body"));
+    var tabs = document.createElement("div"); tabs.className = "pv-pages"; tabs.id = "pvPages";
+    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Pages of this site"); tabs.hidden = true;
+    pane.insertBefore(tabs, pane.querySelector(".pv-body"));
+    var dz = document.createElement("div"); dz.className = "pv-drop"; dz.id = "pvDrop";
+    dz.innerHTML = '<div class="pvd-in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>' +
+      '<strong>Drop to add it to this website</strong><span>Pictures go into images/, other files into files/. Then tell Atlas where it goes.</span></div>';
+    pane.querySelector(".pv-body").appendChild(dz);
+    dz.addEventListener("dragover", function (e) { e.preventDefault(); try { e.dataTransfer.dropEffect = "copy"; } catch (x) { /* ignore */ } dz.classList.add("hot"); });
+    dz.addEventListener("dragleave", function () { dz.classList.remove("hot"); });
+    dz.addEventListener("drop", function (e) {
+      e.preventDefault(); e.stopPropagation(); dz.classList.remove("hot"); endDrag();
+      siteDrop(e.dataTransfer && e.dataTransfer.files);
+    });
     Array.prototype.forEach.call(bar.querySelectorAll(".ps-dev button"), function (b) { b.addEventListener("click", function () { setDevice(b.dataset.dev); }); });
     var auto = bar.querySelector("#psAuto");
     function paintAuto() { auto.setAttribute("aria-pressed", autoReload ? "true" : "false"); }
@@ -2522,6 +2711,13 @@
       var d = e.data || {};
       if (!frame || e.source !== frame.contentWindow) return;
       if (d.aura === "pickoff") { setPick(false); return; }
+      if (d.aura === "page") {
+        var pg = String(d.path || "/").replace(/^\/+/, "");
+        try { pg = decodeURIComponent(pg); } catch (x) { /* keep it */ }
+        if (!pg || /\/$/.test(pg)) pg += "index.html";
+        sitePage = pg; paintPages(); return;
+      }
+      if (d.aura === "drag") { dropOn(true); setTimeout(function () { if (dragDepth <= 0) endDrag(); }, 2500); return; }
       if (d.aura !== "picked") return;
       setPick(false);
       var where = lastSite && lastSite.path ? String(lastSite.path).replace(/[\\/][^\\/]*$/, "") : "the site";
@@ -2540,7 +2736,70 @@
       toast("Press Enter to put the site online (it becomes public).");
     });
   }
+  /* ---------- preview: page tabs + drop a file onto the site ---------- */
+  var sitePage = "", sitePages = [], pagesSeq = 0;
+  function encPath(p) { return String(p).split("/").map(encodeURIComponent).join("/"); }
+  function loadPages() {
+    if (!api || !api.site_pages || !lastSite) return;
+    var cur = lastSite, seq = ++pagesSeq;
+    api.site_pages(cur.path).then(function (l) {
+      if (seq !== pagesSeq || lastSite !== cur) return;
+      sitePages = l || []; paintPages();
+    }).catch(noop);
+  }
+  function paintPages() {
+    var el = $("pvPages"); if (!el) return;
+    var on = !!showingSite() && sitePages.length > 1;
+    el.hidden = !on;
+    if (!on) return;
+    var active = (sitePage || (lastSite && lastSite.name) || "").toLowerCase();
+    el.textContent = "";
+    sitePages.forEach(function (p) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "pv-page"; b.setAttribute("role", "tab");
+      b.textContent = p.replace(/\.html?$/i, "").replace(/(^|\/)index$/i, "$1").replace(/\/$/, "") || "Home";
+      b.title = p;
+      var isOn = p.toLowerCase() === active;
+      b.classList.toggle("on", isOn); b.setAttribute("aria-selected", isOn ? "true" : "false");
+      b.addEventListener("click", function () {
+        if (!lastSite) return;
+        sitePage = p; paintPages();
+        navigate(siteBase() + encPath(p) + "?t=" + Date.now());
+      });
+      el.appendChild(b);
+    });
+  }
+  function dropOn(on) { pane.classList.toggle("drop-on", !!on && paneOpen() && !!showingSite() && !ovOn); }
+  function siteDrop(files) {
+    var site = lastSite;
+    if (!api || !api.add_to_site || !site || !showingSite()) { addFiles(files); return; }
+    var all = Array.prototype.slice.call(files || [], 0, 10), done = [];
+    var items = all.filter(function (f) { return f.size <= 25 * 1024 * 1024; });
+    if (items.length < all.length) toast("Skipped files over 25 MB.");
+    if (!items.length) return;
+    toast(items.length === 1 ? "Adding the file to your site..." : "Adding " + items.length + " files to your site...");
+    function finish() {
+      if (!done.length) return;
+      var one = done.length === 1;
+      putInInput("I added " + done.map(function (r) { return r.rel; }).join(", ") + " to my website folder (" + done[0].folder + "). Put " +
+        (one ? "it" : "them") + " into the site where " + (one ? "it fits" : "they fit") + " best");
+      toast("Added to the site. Say where it should go, or just press Enter.");
+    }
+    function next(i) {
+      if (i >= items.length) { finish(); return; }
+      var f = items[i], rd = new FileReader();
+      rd.onload = function () {
+        var s = String(rd.result);
+        api.add_to_site(site.path, f.name, s.slice(s.indexOf(",") + 1)).then(function (r) {
+          if (r && r.ok) done.push(r); else toast((r && r.status) || "Could not add " + f.name + ".");
+        }).catch(noop).then(function () { next(i + 1); });
+      };
+      rd.onerror = function () { toast("Could not read " + f.name + "."); next(i + 1); };
+      rd.readAsDataURL(f);
+    }
+    next(0);
+  }
   function syncSiteBar() {
+    paintPages();
     var on = !!showingSite();
     pane.classList.toggle("is-site", on);
     var n = $("psName");
@@ -3015,7 +3274,9 @@
         ["New chat", "Ctrl+N", function () { $("newChat").click(); }],
         ["Add files...", "Ctrl+O", addFiles],
         ["-"],
-        ["Save chat as file...", "Ctrl+S", saveChat],
+        ["Save chat...", "Ctrl+S", saveChat],
+        ["Save as PDF...", "", function () { exportChatAs("pdf"); }],
+        ["Save as Word...", "", function () { exportChatAs("word"); }],
         ["Open chats folder", "", function () { if (api) api.open_chats_folder().then(function (r) { if (r && r.status !== "Opened.") toast(r.status); }).catch(noop); }],
         ["-"],
         ["Settings...", "Ctrl+,", function () { $("settingsBtn").click(); }],
@@ -3295,7 +3556,8 @@
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
   var dragDepth = 0;
-  function endDrag() { dragDepth = 0; document.body.classList.remove("drag"); }
+  function endDrag() { dragDepth = 0; document.body.classList.remove("drag"); pane.classList.remove("drop-on"); var z = $("pvDrop"); if (z) z.classList.remove("hot"); }
+  document.addEventListener("dragenter", function (e) { if (hasFiles(e)) dropOn(true); });
   document.addEventListener("dragenter", function (e) { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add("drag"); });
   document.addEventListener("dragover", function (e) { if (hasFiles(e)) e.preventDefault(); });
   document.addEventListener("dragleave", function (e) { if (hasFiles(e) && --dragDepth <= 0) endDrag(); });

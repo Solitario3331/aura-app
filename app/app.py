@@ -45,6 +45,10 @@ from frame_policy import can_embed
 from site_finder import newest_html
 import undo_journal
 import chat_search
+import chat_meta
+import chat_md
+import docx_lite
+import prompt_templates
 import usage_meter
 import memory_store
 import schedule_logic
@@ -633,7 +637,7 @@ def _wait_for_window(title: str, tries: int, pause: float):
 # ---------------------------------------------------------------------------
 # Local web servers: website preview + control door for helper programs
 # ---------------------------------------------------------------------------
-_PICK_JS = '(function () {\n  if (window.parent === window || window.__auraPick) return;\n  window.__auraPick = 1;\n  var on = false, box = null;\n  function sel(el) {\n    var parts = [];\n    while (el && el.nodeType === 1 && el !== document.body && parts.length < 5) {\n      var s = el.tagName.toLowerCase();\n      if (el.id) { parts.unshift(s + "#" + el.id); break; }\n      var c = typeof el.className === "string" ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join(".") : "";\n      if (c) s += "." + c;\n      var p = el.parentNode;\n      if (p && p.children) {\n        var same = Array.prototype.filter.call(p.children, function (x) { return x.tagName === el.tagName; });\n        if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(el) + 1) + ")";\n      }\n      parts.unshift(s); el = el.parentNode;\n    }\n    return parts.join(" > ");\n  }\n  function mark(el) {\n    if (!box) {\n      box = document.createElement("div");\n      box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #4d7cff;background:rgba(77,124,255,.12);border-radius:3px;transition:all .06s";\n      document.documentElement.appendChild(box);\n    }\n    var r = el.getBoundingClientRect();\n    box.style.left = r.left + "px"; box.style.top = r.top + "px"; box.style.width = r.width + "px"; box.style.height = r.height + "px";\n    box.style.display = "block";\n  }\n  function stop() { on = false; if (box) box.style.display = "none"; document.documentElement.style.cursor = ""; }\n  document.addEventListener("mousemove", function (e) { if (on && e.target) mark(e.target); }, true);\n  document.addEventListener("click", function (e) {\n    if (!on) return;\n    e.preventDefault(); e.stopPropagation();\n    var el = e.target, t = (el.innerText || el.alt || el.value || el.title || "").replace(/\\s+/g, " ").trim().slice(0, 80);\n    parent.postMessage({ aura: "picked", tag: el.tagName.toLowerCase(), text: t, sel: sel(el),\n      page: decodeURIComponent(location.pathname.split("/").pop() || "index.html") }, "*");\n    stop();\n  }, true);\n  document.addEventListener("keydown", function (e) { if (on && e.key === "Escape") { stop(); parent.postMessage({ aura: "pickoff" }, "*"); } }, true);\n  window.addEventListener("message", function (e) {\n    var d = e.data || {};\n    if (d.aura === "pick") { on = !!d.on; document.documentElement.style.cursor = on ? "crosshair" : ""; if (!on && box) box.style.display = "none"; }\n  });\n})();\n'
+_PICK_JS = '(function () {\n  if (window.parent === window || window.__auraPick) return;\n  window.__auraPick = 1;\n  var on = false, box = null;\n  function sel(el) {\n    var parts = [];\n    while (el && el.nodeType === 1 && el !== document.body && parts.length < 5) {\n      var s = el.tagName.toLowerCase();\n      if (el.id) { parts.unshift(s + "#" + el.id); break; }\n      var c = typeof el.className === "string" ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join(".") : "";\n      if (c) s += "." + c;\n      var p = el.parentNode;\n      if (p && p.children) {\n        var same = Array.prototype.filter.call(p.children, function (x) { return x.tagName === el.tagName; });\n        if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(el) + 1) + ")";\n      }\n      parts.unshift(s); el = el.parentNode;\n    }\n    return parts.join(" > ");\n  }\n  function mark(el) {\n    if (!box) {\n      box = document.createElement("div");\n      box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #4d7cff;background:rgba(77,124,255,.12);border-radius:3px;transition:all .06s";\n      document.documentElement.appendChild(box);\n    }\n    var r = el.getBoundingClientRect();\n    box.style.left = r.left + "px"; box.style.top = r.top + "px"; box.style.width = r.width + "px"; box.style.height = r.height + "px";\n    box.style.display = "block";\n  }\n  function stop() { on = false; if (box) box.style.display = "none"; document.documentElement.style.cursor = ""; }\n  document.addEventListener("mousemove", function (e) { if (on && e.target) mark(e.target); }, true);\n  document.addEventListener("click", function (e) {\n    if (!on) return;\n    e.preventDefault(); e.stopPropagation();\n    var el = e.target, t = (el.innerText || el.alt || el.value || el.title || "").replace(/\\s+/g, " ").trim().slice(0, 80);\n    parent.postMessage({ aura: "picked", tag: el.tagName.toLowerCase(), text: t, sel: sel(el),\n      page: decodeURIComponent(location.pathname.split("/").pop() || "index.html") }, "*");\n    stop();\n  }, true);\n  document.addEventListener("keydown", function (e) { if (on && e.key === "Escape") { stop(); parent.postMessage({ aura: "pickoff" }, "*"); } }, true);\n  window.addEventListener("message", function (e) {\n    var d = e.data || {};\n    if (d.aura === "pick") { on = !!d.on; document.documentElement.style.cursor = on ? "crosshair" : ""; if (!on && box) box.style.display = "none"; }\n  });\n  try { window.parent.postMessage({ aura: "page", path: location.pathname }, "*"); } catch (e) {}\n  document.addEventListener("dragenter", function (e) {\n    var t = e.dataTransfer && e.dataTransfer.types;\n    if (t && Array.prototype.indexOf.call(t, "Files") !== -1) window.parent.postMessage({ aura: "drag" }, "*");\n  }, true);\n})();\n'
 
 
 class _PreviewHandler(http.server.SimpleHTTPRequestHandler):
@@ -706,6 +710,153 @@ def _site_stamp(folder, max_depth=3, limit=3000) -> float:
             except OSError:
                 pass
     return best
+
+
+def _site_pages(folder, max_depth=2, limit=40) -> list:
+    """The HTML pages of a website folder as '/'-paths relative to it: index first, then top-level pages, then deeper ones."""
+    out, stack = [], [(Path(folder), "", 0)]
+    while stack and len(out) < limit:
+        cur, rel, depth = stack.pop()
+        try:
+            entries = sorted(os.scandir(cur), key=lambda e: e.name.lower())
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith(".") or e.name.lower() in SITE_SKIP:
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if depth < max_depth:
+                        stack.append((Path(e.path), rel + e.name + "/", depth + 1))
+                elif e.name.lower().endswith((".html", ".htm")):
+                    out.append(rel + e.name)
+            except OSError:
+                pass
+    out.sort(key=lambda r: (r.count("/"), r.rsplit("/", 1)[-1].lower() not in ("index.html", "index.htm"), r.lower()))
+    return out[:limit]
+
+
+_TAG_RE = re.compile(r"^\[[A-Za-z]+\]\s?")
+
+
+def _export_parts(data) -> tuple:
+    """(title, [(who, text), ...]) of a saved chat, names masked, internal [Tag] markers dropped."""
+    title = str(data.get("title") or "Chat")
+    parts = []
+    for m in data.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        user = m.get("role") == "user"
+        text = mask_names(str(m.get("text", "")))
+        if not user:
+            text = _TAG_RE.sub("", text)
+        parts.append(("You" if user else "Atlas", text))
+    return title, parts
+
+
+def _export_docx(title, parts) -> bytes:
+    paras = [{"style": "title", "runs": [{"text": title}]}]
+    for who, text in parts:
+        paras.append({"style": "who", "runs": [{"text": who}]})
+        for b in chat_md.blocks(text):
+            k = b["kind"]
+            if k == "h":
+                paras.append({"style": "heading", "runs": chat_md.runs(b["text"])})
+            elif k == "li":
+                paras.append({"style": "bullet", "runs": [{"text": b["marker"] + "\t"}] + chat_md.runs(b["text"])})
+            elif k == "code":
+                paras.append({"style": "code", "runs": [{"text": b["text"]}]})
+            elif k == "quote":
+                paras.append({"style": "quote", "runs": chat_md.runs(b["text"])})
+            elif k == "hr":
+                paras.append({"style": "rule", "runs": []})
+            else:
+                paras.append({"style": "normal", "runs": chat_md.runs(b["text"])})
+    return docx_lite.build(paras, title)
+
+
+def _export_html(title, parts) -> str:
+    import html as _h
+
+    def inline(t):
+        out = []
+        for r in chat_md.runs(t):
+            s = _h.escape(r["text"]).replace("\n", "<br>")
+            if r["code"]:
+                s = "<code>" + s + "</code>"
+            if r["bold"]:
+                s = "<b>" + s + "</b>"
+            if r["italic"]:
+                s = "<i>" + s + "</i>"
+            out.append(s)
+        return "".join(out)
+
+    body = []
+    for who, text in parts:
+        body.append('<section class="%s"><div class="who">%s</div>' % ("you" if who == "You" else "bot", _h.escape(who)))
+        for b in chat_md.blocks(text):
+            k = b["kind"]
+            if k == "h":
+                lv = min(4, b["level"] + 1)
+                body.append("<h%d>%s</h%d>" % (lv, inline(b["text"]), lv))
+            elif k == "li":
+                body.append('<div class="li"><span class="mk">%s</span><span>%s</span></div>' % (_h.escape(b["marker"]), inline(b["text"])))
+            elif k == "code":
+                body.append("<pre>%s</pre>" % _h.escape(b["text"]))
+            elif k == "quote":
+                body.append("<blockquote>%s</blockquote>" % inline(b["text"]))
+            elif k == "hr":
+                body.append("<hr>")
+            else:
+                body.append("<p>%s</p>" % inline(b["text"]))
+        body.append("</section>")
+    css = ("@page{size:A4;margin:16mm 15mm}body{font:10.5pt/1.55 'Segoe UI',Arial,sans-serif;color:#1d1d1f;margin:0}"
+           "h1{font-size:19pt;margin:0 0 2pt}.sub{color:#888;font-size:9pt;margin-bottom:14pt}"
+           "section{padding:8pt 0 6pt;border-top:1px solid #e6e6e6;break-inside:auto}"
+           ".who{font-size:8.5pt;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#888;margin-bottom:3pt}"
+           ".you p{color:#333}p{margin:0 0 6pt;white-space:normal}h2,h3,h4{margin:8pt 0 4pt;font-size:12pt}"
+           ".li{display:flex;gap:6pt;margin:0 0 3pt 10pt}.mk{min-width:12pt;color:#666}"
+           "pre{font:9pt/1.45 Consolas,monospace;background:#f4f4f5;border-radius:4pt;padding:7pt 9pt;white-space:pre-wrap;"
+           "word-break:break-word;margin:0 0 6pt}code{font:9pt Consolas,monospace;background:#f1f1f3;padding:0 2pt;border-radius:2pt}"
+           "blockquote{margin:0 0 6pt;padding-left:9pt;border-left:3px solid #ccc;color:#555;font-style:italic}"
+           "hr{border:0;border-top:1px solid #ddd;margin:8pt 0}")
+    return ('<!doctype html><html><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body>'
+            '<h1>%s</h1><div class="sub">Atlas chat · saved %s</div>%s</body></html>'
+            % (_h.escape(title), css, _h.escape(title), time.strftime("%d %b %Y, %H:%M"), "".join(body)))
+
+
+def _edge_exe() -> str:
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if p.is_file():
+                return str(p)
+    return shutil.which("msedge") or ""
+
+
+def _html_to_pdf(html_text, out_path) -> bool:
+    """Print an HTML page to PDF with Microsoft Edge (always on Windows 10/11), hidden, own temp profile."""
+    edge = _edge_exe()
+    if not edge:
+        return False
+    tmp = Path(tempfile.mkdtemp(prefix="atlas_pdf_"))
+    try:
+        src = tmp / "chat.html"
+        src.write_text(html_text, encoding="utf-8")
+        pdf = tmp / "chat.pdf"
+        cmd = [edge, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+               "--disable-extensions", "--user-data-dir=" + str(tmp / "profile"), "--no-pdf-header-footer",
+               "--print-to-pdf=" + str(pdf), src.as_uri()]
+        subprocess.run(cmd, timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **no_window.hidden())
+        if not pdf.is_file() or pdf.stat().st_size < 200:
+            return False
+        shutil.copyfile(pdf, out_path)
+        return True
+    except Exception as exc:
+        _log("html_to_pdf failed: " + repr(exc))
+        return False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 _MEDIA_FILES: dict = {}
@@ -925,6 +1076,9 @@ UNDO_DIR = ROOT / "logs" / "undo"
 USAGE_FILE = ROOT / "logs" / "usage.jsonl"
 MEMORY_FILE = ROOT / "user_memory.json"
 SCHED_FILE = ROOT / "schedules.json"
+TEMPLATES_FILE = ROOT / "templates.json"   # saved prompts (the user's own; never shipped, updates never touch it)
+_TPL_LOCK = threading.Lock()
+SITE_IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico", ".bmp")
 
 
 def _persona() -> str:
@@ -1306,6 +1460,57 @@ class Api:
             _log("set_project failed: " + repr(exc))
             return {"ok": False}
 
+    def set_pinned(self, sid, on) -> dict:
+        """Pin a chat to the top of the list (or unpin it). Does not change its 'last message' time."""
+        try:
+            with _STORE:
+                return {"ok": True, "pinned": chat_meta.set_pinned(CHATS_DIR, str(sid), bool(on))}
+        except Exception as exc:
+            _log("set_pinned failed: " + repr(exc))
+            return {"ok": False}
+
+    def rename_chat(self, sid, title) -> dict:
+        try:
+            with _STORE:
+                return {"ok": True, "title": chat_meta.rename(CHATS_DIR, str(sid), title)}
+        except ValueError:
+            return {"ok": False, "status": "Type a name for the chat first."}
+        except Exception as exc:
+            _log("rename_chat failed: " + repr(exc))
+            return {"ok": False, "status": "Could not rename the chat."}
+
+    # ---- saved prompts (templates) ----
+    def templates_list(self) -> list:
+        try:
+            return prompt_templates.load(str(TEMPLATES_FILE))
+        except Exception as exc:
+            _log("templates_list failed: " + repr(exc))
+            return []
+
+    def template_add(self, name, text) -> dict:
+        try:
+            clean = prompt_templates.clean_name(name)
+        except ValueError:
+            return {"ok": False, "status": "Use a short name with letters or numbers, like: blog-post."}
+        try:
+            with _TPL_LOCK:
+                items = prompt_templates.add(str(TEMPLATES_FILE), clean, text)
+            return {"ok": True, "name": clean, "list": items}
+        except ValueError:
+            return {"ok": False, "status": "The text must not be empty, at most 4000 characters, and you can keep up to 50 templates."}
+        except Exception as exc:
+            _log("template_add failed: " + repr(exc))
+            return {"ok": False, "status": "Could not save the template."}
+
+    def template_remove(self, name) -> dict:
+        try:
+            with _TPL_LOCK:
+                ok = prompt_templates.remove(str(TEMPLATES_FILE), name)
+            return {"ok": ok, "list": prompt_templates.load(str(TEMPLATES_FILE))}
+        except Exception as exc:
+            _log("template_remove failed: " + repr(exc))
+            return {"ok": False, "list": []}
+
     def search_chats(self, query) -> dict:
         """{chat id: snippet} for chats whose messages contain every word of the query."""
         try:
@@ -1564,29 +1769,75 @@ class Api:
             _log("open_chats_folder failed: " + repr(exc))
             return {"status": "Could not open the folder."}
 
-    def export_chat(self, sid) -> dict:
-        """Save one chat as a text file (the user picks where)."""
+    def export_chat(self, sid, fmt="") -> dict:
+        """Save one chat as PDF, Word (.docx) or text; the user picks where. fmt "" = the dialog offers all three
+        (PDF first) and the kind follows the file ending the user ends up with."""
         try:
             import webview
             data = _store_load(sid)
-            msgs = data.get("messages") or []
-            if not msgs:
+            if not (data.get("messages") or []):
                 return {"status": "This chat is empty."}
-            lines = []
-            for m in msgs:
-                who = "You" if m.get("role") == "user" else "Atlas"
-                lines.append(who + ":\n" + mask_names(str(m.get("text", ""))) + "\n")
-            title = re.sub(r'[\\/:*?"<>|]+', "", data.get("title") or "chat").strip()[:40] or "chat"
+            title, parts = _export_parts(data)
+            kinds = {"pdf": "PDF document (*.pdf)", "docx": "Word document (*.docx)", "txt": "Text file (*.txt)"}
+            fmt = {"word": "docx", "doc": "docx", "text": "txt"}.get(str(fmt or "").lower(), str(fmt or "").lower())
+            order = [fmt] + [k for k in kinds if k != fmt] if fmt in kinds else list(kinds)
+            safe = re.sub(r'[\\/:*?"<>|]+', "", title).strip()[:40] or "chat"
             dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
-            res = webview.windows[0].create_file_dialog(dialog_type, save_filename="Atlas - " + title + ".txt")
+            res = webview.windows[0].create_file_dialog(dialog_type, save_filename="Atlas - " + safe + "." + order[0],
+                                                        file_types=tuple(kinds[k] for k in order))
             if not res:
                 return {"status": "Cancelled."}
-            path = res if isinstance(res, str) else res[0]
-            Path(path).write_text("\n".join(lines), encoding="utf-8")
-            return {"status": "Chat saved."}
+            path = Path(res if isinstance(res, str) else res[0])
+            kind = path.suffix.lower().lstrip(".")
+            if kind not in kinds:
+                kind = order[0]
+                path = path.with_name(path.name + "." + kind)
+            if kind == "pdf":
+                if not _html_to_pdf(_export_html(title, parts), str(path)):
+                    return {"status": "Could not make the PDF (Microsoft Edge is needed). Try Word instead."}
+            elif kind == "docx":
+                path.write_bytes(_export_docx(title, parts))
+            else:
+                path.write_text("\n".join(who + ":\n" + text + "\n" for who, text in parts), encoding="utf-8")
+            return {"status": "Chat saved as " + path.name + ".", "ok": True}
+        except PermissionError:
+            return {"status": "Could not save there. Is the file open in another program?"}
         except Exception as exc:
             _log("export_chat failed: " + repr(exc))
             return {"status": "Could not save the chat."}
+
+    def add_to_site(self, path, name, data) -> dict:
+        """A file dropped on the preview: copy it into the shown website's folder (pictures -> images/, other -> files/)."""
+        try:
+            site = Path(str(path))
+            if not site.is_file():
+                return {"ok": False, "status": "Open one of your websites in the preview first."}
+            safe = re.sub(r"[^\w.\-]", "_", Path(str(name)).name.replace(" ", "-"))[:80].strip("._") or "file"
+            raw = base64.b64decode(data)
+            if len(raw) > 25 * 1024 * 1024:
+                return {"ok": False, "status": "That file is too big (max 25 MB)."}
+            stem, ext = os.path.splitext(safe)
+            sub = "images" if ext.lower() in SITE_IMG_EXT else "files"
+            folder = site.parent / sub
+            folder.mkdir(exist_ok=True)
+            out, n = folder / safe, 2
+            while out.exists():
+                out = folder / ("%s-%d%s" % (stem, n, ext))
+                n += 1
+            out.write_bytes(raw)
+            return {"ok": True, "rel": sub + "/" + out.name, "folder": str(site.parent), "image": sub == "images"}
+        except Exception as exc:
+            _log("add_to_site failed: " + repr(exc))
+            return {"ok": False, "status": "Could not add that file to the website."}
+
+    def site_pages(self, path) -> list:
+        """The pages of the website shown in the preview (for the page tabs), relative to its folder."""
+        try:
+            p = Path(str(path))
+            return _site_pages(p.parent) if p.is_file() else []
+        except Exception as exc:
+            _log("site_pages failed: " + repr(exc))
+            return []
 
     def _main_hwnd(self):
         u = _user32()
