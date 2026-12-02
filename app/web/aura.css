@@ -1463,8 +1463,6 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .pvd-in strong { font-size: 14px; }
 .pvd-in span { font-size: 12px; line-height: 1.45; color: var(--dim); }
 
-.pv-tips { margin: 2px 0 8px; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--dim); text-align: left; }
-.pv-tips li::before { content: "Â·"; margin-right: 7px; color: var(--acc); font-weight: 700; }
 
 .tpl-body { max-height: 46vh; overflow-y: auto; }
 .tpl-row { display: flex; align-items: center; gap: 4px; }
@@ -1484,3 +1482,12 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .session.working { flex-wrap: wrap; padding-top: 4px; padding-bottom: 5px; }
 .session .run-sub { flex: 0 0 100%; order: 9; min-width: 0; margin-top: -1px; font-size: 11px; line-height: 1.3; font-weight: 400; color: var(--dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Preview empty screen: three icon rows */
+#pvStart .pv-tips { width: 100%; max-width: 320px; margin: 0 auto 20px; padding: 0; list-style: none; text-align: left; border: 1px solid var(--line); border-radius: 12px; }
+#pvStart .pv-tips li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }
+#pvStart .pv-tips li + li { border-top: 1px solid var(--line); }
+#pvStart .pv-tips svg { flex: none; width: 17px; height: 17px; margin-top: 1px; fill: none; stroke: var(--dim); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#pvStart .pv-tips b { display: block; font-size: 12.5px; font-weight: 600; line-height: 1.4; color: var(--text, var(--hi)); }
+#pvStart .pv-tips span { display: block; font-size: 12px; line-height: 1.45; color: var(--dim); }
+

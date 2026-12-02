@@ -1683,8 +1683,6 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .pvd-in strong { font-size: 14px; }
 .pvd-in span { font-size: 12px; line-height: 1.45; color: var(--dim); }
 
-.pv-tips { margin: 2px 0 8px; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--dim); text-align: left; }
-.pv-tips li::before { content: "Â·"; margin-right: 7px; color: var(--acc); font-weight: 700; }
 
 .tpl-body { max-height: 46vh; overflow-y: auto; }
 .tpl-row { display: flex; align-items: center; gap: 4px; }
@@ -1711,3 +1709,45 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .session.working { flex-wrap: wrap; padding-top: 4px; padding-bottom: 5px; }
 .session .run-sub { flex: 0 0 100%; order: 9; min-width: 0; margin-top: -1px; font-size: 11px; line-height: 1.3; font-weight: 400; color: var(--dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Preview empty screen */
+#pvStart { gap: 0; padding: 32px 24px; text-align: center; }
+#pvStart > * { flex: none; }
+#pvStart .pv-ico { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--hover); }
+#pvStart .pv-ico svg { width: 24px; height: 24px; fill: none; stroke: var(--acc); stroke-width: 1.5; }
+#pvStart > strong { font-size: 17px; font-weight: 600; letter-spacing: -.01em; color: var(--text, var(--hi)); }
+#pvStart > p { max-width: 280px; margin: 6px auto 22px; font-size: 13px; line-height: 1.5; color: var(--dim); }
+#pvStart .pv-tips { width: 100%; max-width: 320px; margin: 0 auto 20px; padding: 0; list-style: none; text-align: left; border: 1px solid var(--line); border-radius: 12px; }
+#pvStart .pv-tips li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }
+#pvStart .pv-tips li + li { border-top: 1px solid var(--line); }
+#pvStart .pv-tips svg { flex: none; width: 17px; height: 17px; margin-top: 1px; fill: none; stroke: var(--dim); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#pvStart .pv-tips b { display: block; font-size: 12.5px; font-weight: 600; line-height: 1.4; color: var(--text, var(--hi)); }
+#pvStart .pv-tips span { display: block; font-size: 12px; line-height: 1.45; color: var(--dim); }
+
+/* Preview toolbar: three calm rows (title, address, site tools) */
+#preview .pv-tag, #preview .pv-tabs, #preview .ps-kick { display: none; }
+#preview .pv-title { font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text, var(--hi)); }
+#preview .pv-bar { height: 46px; gap: 1px; padding: 0 12px 0 10px; }
+#preview .pv-addr { height: 30px; margin-left: 8px; padding: 0 14px; border-radius: 999px; }
+#preview .pv-site { min-height: 44px; padding: 6px 12px 6px 16px; gap: 6px; }
+#preview .ps-name { font-size: 12.5px; font-weight: 600; color: var(--text, var(--hi)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#preview .ps-dev { display: inline-flex; gap: 2px; padding: 2px; margin-right: 6px; border: 1px solid var(--line); border-radius: 9px; background: var(--hover); }
+#preview .ps-dev button { height: 24px; border: 0; border-radius: 7px; }
+#preview .ps-dev button[aria-pressed="true"], #preview .ps-dev button.on { background: var(--bg); color: var(--hi); box-shadow: var(--shadow-sm); }
+#preview #psPick { border: 1px solid var(--line2); }
+#preview #psPick[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--hi); }
+#preview #psPub { border: 1px solid transparent; background: var(--acc); color: #fff; padding: 0 11px; }
+#preview #psPub:hover { background: var(--acc); color: #fff; filter: brightness(1.1); }
+
+/* Answer structure: tables, headings, lists, dividers */
+.msg.assistant .bubble { line-height: 1.65; }
+.msg.assistant .bubble > * + * { margin-top: .85em; }
+.msg.assistant .bubble > :is(h3, h4, h5, h6):not(:first-child) { margin-top: 1.6em; }
+.msg.assistant .bubble > :is(h3, h4, h5, h6) + * { margin-top: .55em; }
+.msg.assistant .bubble li + li { margin-top: .4em; }
+.msg.assistant .bubble hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
+.bubble .tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r3); }
+.bubble .tbl table { width: 100%; border-collapse: collapse; font-size: .93em; line-height: 1.45; }
+.bubble .tbl th, .bubble .tbl td { padding: 8px 14px; text-align: left; vertical-align: top; }
+.bubble .tbl th { font-weight: 600; color: var(--hi); background: var(--raised); }
+.bubble .tbl td { border-top: 1px solid var(--line); }

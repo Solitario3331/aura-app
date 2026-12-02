@@ -445,6 +445,22 @@
     }
     return found;
   }
+  function tableBlock(rows) {
+    var wrap = document.createElement("div"); wrap.className = "tbl";
+    var table = document.createElement("table"); wrap.appendChild(table);
+    rows.forEach(function (row, n) {
+      var cells = row.trim().replace(/^\||\|$/g, "").replace(/\\\|/g, "\u0000").split("|");
+      var tr = document.createElement("tr");
+      cells.forEach(function (c) {
+        var td = document.createElement(n ? "td" : "th");
+        addInline(td, c.replace(/\u0000/g, "|").trim());
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    return wrap;
+  }
+
   function renderRich(el, text) {
     el._raw = String(text || ""); // what the message Copy button copies
     var out = document.createDocumentFragment();
@@ -474,6 +490,21 @@
         continue;
       }
       if (/^\s*$/.test(line)) { flushAll(); i++; continue; }
+      if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/.test(lines[i + 1] || "")) {
+        flushAll();
+        var rows = [line]; i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; }
+        out.appendChild(tableBlock(rows));
+        continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flushAll(); out.appendChild(document.createElement("hr")); i++; continue; }
+      if (/^\s*>\s?/.test(line)) {
+        flushAll();
+        var quoted = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) { quoted.push(lines[i].replace(/^\s*>\s?/, "")); i++; }
+        var bq = document.createElement("blockquote"); addInline(bq, quoted.join("\n")); out.appendChild(bq);
+        continue;
+      }
       var imgs = imagePathsIn(line);
       if (imgs.length) {
         var rest = line.replace(IMG_PATH_RE, "").replace(/[`*_:()\[\]<>-]/g, "").replace(/\b(saved|screenshot|picture|image|here|to|at|is|as|the|in|file|path)\b/gi, "").trim();
