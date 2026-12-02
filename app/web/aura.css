@@ -1479,3 +1479,8 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .tpl-form input, .tpl-form textarea { font: inherit; font-size: 13px; color: var(--text, var(--hi)); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; outline: none; resize: vertical; }
 .tpl-form input:focus, .tpl-form textarea:focus { border-color: var(--acc); }
 .tpl-form .set-btn { justify-self: end; }
+
+/* live line under a working chat in the list: what it is doing + time */
+.session.working { flex-wrap: wrap; padding-top: 4px; padding-bottom: 5px; }
+.session .run-sub { flex: 0 0 100%; order: 9; min-width: 0; margin-top: -1px; font-size: 11px; line-height: 1.3; font-weight: 400; color: var(--dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }

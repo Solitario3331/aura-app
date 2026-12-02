@@ -1633,6 +1633,34 @@ class Api:
         except Exception:
             return []
 
+    def busy_info(self) -> dict:
+        """What every working chat is doing right now, for the chat list: {sid: {phase, step, secs, bg}}."""
+        out = {}
+        try:
+            now = time.time()
+            for lock, table in ((self._chats_lock, self._chats), (self._jobs_lock, self._jobs)):
+                with lock:
+                    items = list(table.items())
+                for sid, state in items:
+                    if not state.get("busy") or sid in out:
+                        continue
+                    step = ""
+                    try:
+                        with state["lock"]:
+                            for it in reversed(live_state.snapshot(state["live"])):
+                                if it.get("k") != "text" and it.get("text"):
+                                    step = str(it["text"])[:80]
+                                    break
+                            bg = len(state.get("bg") or {})
+                            phase = state.get("phase") or "think"
+                            started = state.get("started", now)
+                    except Exception:
+                        phase, started, bg = "think", now, 0
+                    out[sid] = {"phase": phase, "step": step, "secs": int(max(0.0, now - started)), "bg": bg}
+        except Exception as exc:
+            _log("busy_info failed: " + repr(exc))
+        return out
+
     def delete_session(self, sid) -> bool:
         try:
             sid = str(sid)

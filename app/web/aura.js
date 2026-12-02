@@ -613,7 +613,7 @@
   /* Status line like Claude's: animated symbol, shimmering word that fits the phase, live timer. */
   var GLYPHS = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
   var STATUS = {
-    think:  { seq: false, words: ["Thinking"] },
+    think:  { seq: false, words: ["Honing", "Pondering", "Mulling", "Musing", "Simmering", "Brewing", "Cooking", "Weaving", "Sketching", "Untangling", "Percolating", "Noodling", "Crafting", "Tinkering", "Conjuring", "Distilling", "Ruminating", "Churning", "Forging", "Marinating", "Spinning up", "Connecting dots"] },   // like Claude Code: a new word every ~3 s
     look:   { seq: false, words: ["Looking at the picture"] },
     read:   { seq: false, words: ["Reading files"] },
     search: { seq: false, words: ["Searching"] },
@@ -686,6 +686,11 @@
                    wait: "Waiting for the other chat", stop: "Stopping", big: "Working on the project", polish: "Polishing" };
   var PG_FILLER = /^(working on (it|this)|completed a task|on it)\.*$/i, PG_MAX = 12, pgSeq = 0;
   function fmtSecs(s) { return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s"; }
+  var PG_VERBS = ["Honing", "Pondering", "Mulling", "Musing", "Simmering", "Brewing", "Cooking", "Weaving", "Sketching", "Untangling", "Percolating", "Noodling", "Crafting", "Tinkering", "Conjuring", "Distilling", "Ruminating", "Churning", "Forging", "Marinating", "Spinning up", "Connecting dots"], pgVerbAt = Math.floor(Math.random() * PG_VERBS.length), pgVerbT = 0;
+  function pgVerb() {
+    var now = Date.now(); if (now - pgVerbT > 3000) { pgVerbT = now; pgVerbAt = (pgVerbAt + 1) % PG_VERBS.length; }
+    return PG_VERBS[pgVerbAt];
+  }
   function startProgress(phase, sinceMs) {
     messagesEl.querySelectorAll(".working, .progress.live").forEach(function (o) { o.remove(); }); // never show two
     var w = document.createElement("div"); w.className = "progress live";
@@ -710,7 +715,7 @@
     var t0 = Date.now() - (sinceMs || 0), gi = 4, ticks = 0;
     function secs() { return Math.floor((Date.now() - t0) / 1000); }
     function paint() {
-      var txt = showStep ? latest : ((cur === "think" && thinkIsOff()) ? "Working" : PG_PHASE[cur]) + "…";
+      var txt = showStep ? latest : ((cur === "think" && thinkIsOff()) ? "Working" : (cur === "think" ? pgVerb() : PG_PHASE[cur])) + "…";
       if (t.textContent !== txt) t.textContent = txt;
     }
     function meta() {
@@ -720,7 +725,7 @@
     paint(); meta();
     var timer = setInterval(function () {
       if (!calmMotion) { gi = (gi + 1) % GLYPHS.length; g.textContent = GLYPHS[gi]; }
-      if (calmMotion || ++ticks % 7 === 0) meta();
+      if (calmMotion || ++ticks % 7 === 0) { meta(); if (!showStep && cur === "think") paint(); }
     }, calmMotion ? 1000 : 140);
     return {
       el: w,
@@ -788,15 +793,33 @@
   }
   /* Which chats work right now on the Python side: dots in the chat list, and a safety net if the open
      chat's answer finished without the page noticing (it then reloads the chat, which shows the answer). */
+  var RUN_WORDS = { think: "Thinking", look: "Looking at the picture", write: "Writing the answer", read: "Reading files", search: "Searching",
+                    edit: "Editing files", run: "Running a command", build: "Building and testing", web: "Looking it up", plan: "Planning",
+                    work: "Working", wait: "Waiting for the other chat", stop: "Stopping", big: "Working on the project", polish: "Polishing" };
+  var busyInfo = {};
+  function subText(sid) {
+    var i = busyInfo[sid]; if (!i) return "";
+    var t = (i.step || "") || RUN_WORDS[i.phase] || "Working";
+    t = t.replace(/\.+$/, "");
+    var s = i.secs || 0, time = s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s";
+    return t + " · " + time + (i.bg > 0 ? " · background job" : "");
+  }
+  function paintRunSubs() {
+    Array.prototype.forEach.call($("sessionList").querySelectorAll(".session"), function (r) {
+      var sub = r.querySelector(".run-sub"), txt = running[r.dataset.id] ? subText(r.dataset.id) : "";
+      if (!txt) { if (sub) sub.remove(); return; }
+      if (!sub) { sub = document.createElement("small"); sub.className = "run-sub"; r.appendChild(sub); }
+      if (sub.textContent !== txt) sub.textContent = txt;
+    });
+  }
   function pollBusy() {
-    api.busy_chats().then(function (list) {
-      var now = {};
-      (list || []).forEach(function (id) { now[id] = true; });
+    (api.busy_info ? api.busy_info() : api.busy_chats().then(function (l) { var o = {}; (l || []).forEach(function (id) { o[id] = {}; }); return o; })).then(function (info) {
+      var now = info || {}; busyInfo = now;
       Object.keys(running).forEach(function (id) { if (!now[id] && !(view && view.sid === id)) delete running[id]; });
       Object.keys(now).forEach(function (id) { running[id] = true; });
       if (view && view.live && !now[view.sid]) { if (++view.lost >= 3) view.resync(); }
       else if (view) view.lost = 0;
-      paintRunDots(); paintBusy();
+      paintRunDots(); paintRunSubs(); paintBusy();
     }).catch(noop).then(function () { setTimeout(pollBusy, 2000); });
   }
 
@@ -827,6 +850,7 @@
     row.appendChild(rowBtn("pin-b", s.pinned ? "Unpin chat" : "Pin chat to the top", ICO_PIN, function () { pinChat(s); }));
     row.appendChild(rowBtn("ren-b", "Rename chat (F2)", ICO_REN, function () { renameInline(row, span, s); }));
     row.appendChild(del);
+    if (working && subText(s.id)) { var sb = document.createElement("small"); sb.className = "run-sub"; sb.textContent = subText(s.id); row.appendChild(sb); }
     row.addEventListener("dblclick", function (e) { if (s.id === currentId && !row.classList.contains("renaming")) { e.preventDefault(); renameInline(row, span, s); } });
     row.addEventListener("click", function () { if (s.id !== currentId) openSession(s.id); });
     row.addEventListener("keydown", function (e) {

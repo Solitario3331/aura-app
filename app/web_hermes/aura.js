@@ -165,14 +165,30 @@
       if (part) el.appendChild(document.createTextNode(part));
     });
   }
+  function linkNode(text, url) {
+    var a = document.createElement("a"); a.className = "msg-link"; a.href = url; a.textContent = text; a.title = url + " (opens in your browser)";
+    a.setAttribute("rel", "noopener noreferrer");
+    a.addEventListener("click", function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (api && api.open_url) api.open_url(url).catch(noop); else window.open(url, "_blank");
+    });
+    return a;
+  }
   function addInline(el, s) {
-    var re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g, last = 0, m, n;
+    var re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"'`\]]+)/g, last = 0, m, n, t;
     while ((m = re.exec(s))) {
       addText(el, s.slice(last, m.index));
-      if (m[0].charAt(0) === "`") { n = document.createElement("code"); n.textContent = m[0].slice(1, -1); }
-      else { n = document.createElement("strong"); n.textContent = m[0].slice(2, -2); }
+      t = m[0];
+      if (t.charAt(0) === "`") { n = document.createElement("code"); n.textContent = t.slice(1, -1); }
+      else if (t.charAt(0) === "*") { n = document.createElement("strong"); n.textContent = t.slice(2, -2); }
+      else if (t.charAt(0) === "[") { var k = t.indexOf("]("); n = linkNode(t.slice(1, k), t.slice(k + 2, -1)); }
+      else { // bare address: keep sentence punctuation outside the link
+        var tail = /[.,;:!?)]+$/.exec(t); tail = tail ? tail[0] : "";
+        var u = t.slice(0, t.length - tail.length);
+        n = linkNode(u, u); re.lastIndex = m.index + u.length; t = u;
+      }
       el.appendChild(n);
-      last = re.lastIndex;
+      last = m.index + t.length;
     }
     addText(el, s.slice(last));
   }
@@ -729,7 +745,7 @@
   /* Status line like Claude's: animated symbol, shimmering word that fits the phase, live timer. */
   var GLYPHS = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
   var STATUS = {
-    think:  { seq: false, words: ["Thinking"] },
+    think:  { seq: false, words: ["Honing", "Pondering", "Mulling", "Musing", "Simmering", "Brewing", "Cooking", "Weaving", "Sketching", "Untangling", "Percolating", "Noodling", "Crafting", "Tinkering", "Conjuring", "Distilling", "Ruminating", "Churning", "Forging", "Marinating", "Spinning up", "Connecting dots"] },   // like Claude Code: a new word every ~3 s
     look:   { seq: false, words: ["Looking at the picture"] },
     read:   { seq: false, words: ["Reading files"] },
     search: { seq: false, words: ["Searching"] },
@@ -804,6 +820,11 @@
                    wait: "Waiting for the other chat", stop: "Stopping", big: "Working on the project", polish: "Polishing" };
   var PG_FILLER = /^(working on (it|this)|completed a task|on it)\.*$/i, PG_MAX = 12, pgSeq = 0;
   function fmtSecs(s) { return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s"; }
+  var PG_VERBS = ["Honing", "Pondering", "Mulling", "Musing", "Simmering", "Brewing", "Cooking", "Weaving", "Sketching", "Untangling", "Percolating", "Noodling", "Crafting", "Tinkering", "Conjuring", "Distilling", "Ruminating", "Churning", "Forging", "Marinating", "Spinning up", "Connecting dots"], pgVerbAt = Math.floor(Math.random() * PG_VERBS.length), pgVerbT = 0;
+  function pgVerb() {
+    var now = Date.now(); if (now - pgVerbT > 3000) { pgVerbT = now; pgVerbAt = (pgVerbAt + 1) % PG_VERBS.length; }
+    return PG_VERBS[pgVerbAt];
+  }
   function startProgress(phase, sinceMs) {
     messagesEl.querySelectorAll(".working, .progress.live").forEach(function (o) { o.remove(); }); // never show two
     var w = document.createElement("div"); w.className = "progress live";
@@ -830,7 +851,7 @@
     var t0 = Date.now() - (sinceMs || 0);
     function secs() { return Math.floor((Date.now() - t0) / 1000); }
     function paint() {
-      var txt = showStep ? latest : ((cur === "think" && thinkIsOff()) ? "Working" : PG_PHASE[cur]) + "…";
+      var txt = showStep ? latest : ((cur === "think" && thinkIsOff()) ? "Working" : (cur === "think" ? pgVerb() : PG_PHASE[cur])) + "…";
       if (t.textContent !== txt) t.textContent = txt;
     }
     function meta() {
@@ -838,7 +859,7 @@
       if (m.textContent !== txt) m.textContent = txt;
     }
     paint(); meta();
-    var timer = setInterval(meta, calmMotion ? 1000 : 500);
+    var timer = setInterval(function () { meta(); if (!showStep && cur === "think" && !settled) paint(); }, calmMotion ? 1000 : 500);
     function quiet() { clearInterval(timer); if (stopLoader) { stopLoader(); stopLoader = null; } }
     return {
       el: w,
@@ -906,15 +927,33 @@
   }
   /* Which chats work right now on the Python side: dots in the chat list, and a safety net if the open
      chat's answer finished without the page noticing (it then reloads the chat, which shows the answer). */
+  var RUN_WORDS = { think: "Thinking", look: "Looking at the picture", write: "Writing the answer", read: "Reading files", search: "Searching",
+                    edit: "Editing files", run: "Running a command", build: "Building and testing", web: "Looking it up", plan: "Planning",
+                    work: "Working", wait: "Waiting for the other chat", stop: "Stopping", big: "Working on the project", polish: "Polishing" };
+  var busyInfo = {};
+  function subText(sid) {
+    var i = busyInfo[sid]; if (!i) return "";
+    var t = (i.step || "") || RUN_WORDS[i.phase] || "Working";
+    t = t.replace(/\.+$/, "");
+    var s = i.secs || 0, time = s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s";
+    return t + " · " + time + (i.bg > 0 ? " · background job" : "");
+  }
+  function paintRunSubs() {
+    Array.prototype.forEach.call($("sessionList").querySelectorAll(".session"), function (r) {
+      var sub = r.querySelector(".run-sub"), txt = running[r.dataset.id] ? subText(r.dataset.id) : "";
+      if (!txt) { if (sub) sub.remove(); return; }
+      if (!sub) { sub = document.createElement("small"); sub.className = "run-sub"; r.appendChild(sub); }
+      if (sub.textContent !== txt) sub.textContent = txt;
+    });
+  }
   function pollBusy() {
-    api.busy_chats().then(function (list) {
-      var now = {};
-      (list || []).forEach(function (id) { now[id] = true; });
+    (api.busy_info ? api.busy_info() : api.busy_chats().then(function (l) { var o = {}; (l || []).forEach(function (id) { o[id] = {}; }); return o; })).then(function (info) {
+      var now = info || {}; busyInfo = now;
       Object.keys(running).forEach(function (id) { if (!now[id] && !(view && view.sid === id)) delete running[id]; });
       Object.keys(now).forEach(function (id) { running[id] = true; });
       if (view && view.live && !now[view.sid]) { if (++view.lost >= 3) view.resync(); }
       else if (view) view.lost = 0;
-      paintRunDots(); paintBusy();
+      paintRunDots(); paintRunSubs(); paintBusy();
     }).catch(noop).then(function () { setTimeout(pollBusy, 2000); });
   }
 
@@ -945,6 +984,7 @@
     row.appendChild(rowBtn("pin-b", s.pinned ? "Unpin chat" : "Pin chat to the top", ICO_PIN, function () { pinChat(s); }));
     row.appendChild(rowBtn("ren-b", "Rename chat (F2)", ICO_REN, function () { renameInline(row, span, s); }));
     row.appendChild(del);
+    if (working && subText(s.id)) { var sb = document.createElement("small"); sb.className = "run-sub"; sb.textContent = subText(s.id); row.appendChild(sb); }
     row.addEventListener("dblclick", function (e) { if (s.id === currentId && !row.classList.contains("renaming")) { e.preventDefault(); renameInline(row, span, s); } });
     row.addEventListener("click", function () { if (s.id !== currentId) openSession(s.id); });
     row.addEventListener("keydown", function (e) {
@@ -1822,10 +1862,12 @@
       if (pending) { renderRich(pending.el, pending.text); followAnswer(pending.el); }
       pending = null;
     }
-    function keepStatusLast() { // only move the bar when something came after it; keep an open log where it was
-      if (messagesEl.lastElementChild !== st.el) {
+    function turnAnchor() { var u = messagesEl.querySelectorAll(".msg.user"); return u.length ? u[u.length - 1] : null; }
+    function keepStatusLast() { // the activity block sits at the TOP of the turn: right under your message, above the answer
+      var a = turnAnchor();
+      if (a ? a.nextElementSibling !== st.el : messagesEl.firstElementChild !== st.el) {
         var sc = dt ? dt.getScroll() : 0;
-        messagesEl.appendChild(st.el);
+        if (a) a.after(st.el); else messagesEl.insertBefore(st.el, messagesEl.firstChild);
         if (dt) dt.setScroll(sc);
       }
       scrollDown();
@@ -1860,7 +1902,7 @@
       else if (e.note) addBubble("assistant", e.text || "Stopped.", "note");
       else if (e.error) addBubble("assistant", e.text || "Something went wrong. Please try again.", "error");
       else if (kind === "job") addBubble("assistant", e.text || "No answer.");
-      if (keepDt) messagesEl.appendChild(keepDt);
+      if (keepDt) { var ua = turnAnchor(); if (ua) ua.after(keepDt); else messagesEl.insertBefore(keepDt, messagesEl.firstChild); }
       if (kind === "aura") bgWatchAdd(sid); // a background job may still run: watch for Atlas's reaction
       if (e.undo && !e.error && e.t === "done") addUndo(sid, e.undo);
       if (settings.speak && e.t === "done" && !e.error && !e.note && sid === currentId) {
