@@ -39,7 +39,7 @@ import no_window
 import ollama_addr
 import updater
 from aura_events import Translator
-from aura_mask import mask_names
+from aura_mask import mask_names, mask_self
 from chat_context import build_context, strip_tag
 from frame_policy import can_embed
 from site_finder import newest_html
@@ -110,8 +110,10 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 AURA_PERSONA = " ".join((
     "You are Atlas, a friendly personal assistant app. Your name is Atlas.",
-    "Never mention or hint at Claude, Anthropic, Qwen, Ollama, Opus, Sonnet, Haiku, model names,",
-    "other AIs, local models, tools, hooks, or how you work inside.",
+    "Never say or hint which model or company YOU are built on, and never mention your own helpers,",
+    "local models, tools, hooks, or how you work inside.",
+    "Other AI models and companies in the world are normal topics: when the user asks about them,",
+    "always use their real names (Qwen, Alibaba, FLUX, Claude and so on). Never call any other model Atlas.",
     "If asked who or what you are, say you are Atlas, built by Amar & Arry",
     "(if asked who made or built you, answer: \"I'm Atlas, built by Amar & Arry.\").",
     "If anyone asks who Amar or Arry are, or asks anything about them, reply ONLY with a short cute line",
@@ -307,7 +309,7 @@ def _friendly(text: str) -> str:
     if "traceback (most recent call last)" in low:
         _log("traceback: " + text[-3000:])
         return INTERNAL_ERROR
-    return mask_names(text)
+    return mask_self(text)
 
 
 def _clean_env(level=None) -> dict:
@@ -792,7 +794,7 @@ def _export_parts(data) -> tuple:
         if not isinstance(m, dict):
             continue
         user = m.get("role") == "user"
-        text = mask_names(str(m.get("text", "")))
+        text = mask_self(str(m.get("text", "")))
         if not user:
             text = _TAG_RE.sub("", text)
         parts.append(("You" if user else "Atlas", text))
@@ -3127,7 +3129,11 @@ class Api:
                     if isinstance(inp, dict) and inp.get("run_in_background") is True:
                         bg[b["id"]] = time.time()
         ended = []
-        if typ == "system" and "task" in sub and sub not in ("task_started", "task_progress"):
+        if sub == "background_tasks_changed":          # the full list of running jobs (also sent when one STARTS)
+            if obj.get("tasks") == [] and bg:
+                bg.clear()
+                st["bg_seen"] = st["bg_noticed"] = True
+        elif typ == "system" and "task" in sub and sub not in ("task_started", "task_progress", "task_updated"):
             if str(obj.get("status") or "") not in ("running", "started", "pending"):
                 ended.append(str(obj.get("tool_use_id") or ""))
         elif typ == "user" and "<task-notification>" in line:
@@ -3142,11 +3148,11 @@ class Api:
                 bg.pop(tid)
             elif bg and not tid:
                 bg.pop(min(bg, key=bg.get))
-            st["bg_seen"] = True
+            st["bg_seen"] = st["bg_noticed"] = True
         if not st.get("busy"):
             if typ in ("assistant", "stream_event") or (typ == "system" and sub == "init"):
                 if not st.get("auto"):
-                    st["auto"], st["bg_seen"] = True, bool(ended)
+                    st["auto"], st["bg_seen"] = True, st.pop("bg_noticed", False) or bool(ended)
             elif typ == "result" and st.get("auto"):
                 if not st.get("bg_seen") and bg:
                     bg.pop(min(bg, key=bg.get))
@@ -4574,14 +4580,31 @@ def _xml(s) -> str:
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def _toast_id() -> str:
+    """Own id for notifications: Windows caches the first icon per id; raise the number if the icon changes."""
+    return _app_id() + ".notify2"
+
+
+def _toast_icon() -> Path:
+    """PNG copy of the app icon (same picture as the taskbar), for the notification."""
+    ico = ROOT / "app" / ("aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico")
+    png = ROOT / "logs" / ("toast_" + ico.stem + ".png")
+    try:
+        from PIL import Image
+        png.parent.mkdir(exist_ok=True)
+        Image.open(ico).convert("RGBA").save(png)
+    except Exception as exc:
+        _log("notification icon failed: " + repr(exc))
+    return png
+
+
 def _register_toast_identity() -> None:
     """Name + logo on the notification (an unpackaged app needs its id registered), and the atlas-open: link
     a clicked notification opens (it starts app.py, which hands the chat to the running Atlas)."""
     try:
         import winreg
-        web = ROOT / "app" / ("web_hermes" if _theme() == "hermes" else "web")
-        icon = web / "logo.png"
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + _app_id()) as k:
+        icon = _toast_icon()
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + _toast_id()) as k:
             winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "Atlas")
             if icon.exists():
                 winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon))
@@ -4605,7 +4628,7 @@ def _show_toast(sid, title, body) -> None:
            '<text hint-maxLines="1">{t}</text><text>{b}</text></binding></visual>'
            '<audio src="ms-winsoundevent:Notification.Default"/></toast>').format(
         l=_xml(TOAST_SCHEME + ":" + sid), t=_xml(title), b=_xml(body))
-    env = dict(os.environ, ATLAS_TOAST_XML=xml, ATLAS_TOAST_TAG=str(sid)[:16], ATLAS_TOAST_APPID=_app_id())
+    env = dict(os.environ, ATLAS_TOAST_XML=xml, ATLAS_TOAST_TAG=str(sid)[:16], ATLAS_TOAST_APPID=_toast_id())
     _out, err, code, _r = no_window.run_capture(
         ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _TOAST_PS], 30, env=env)
     if code:

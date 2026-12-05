@@ -465,7 +465,7 @@
     el._raw = String(text || ""); // what the message Copy button copies
     var out = document.createDocumentFragment();
     var lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
-    var i = 0, para = [], list = null, listType = null, m;
+    var i = 0, para = [], list = null, stack = [], m;
     var pendingImgs = [], prevImgs = el._imgNodes || {}, nextImgs = {};
     function flushImgs() { pendingImgs.forEach(function (pth) { var nd = prevImgs[pth] || imageBlock(pth); nextImgs[pth] = nd; out.appendChild(nd); }); pendingImgs = []; }
     function flushPara() {
@@ -476,7 +476,7 @@
       para = [];
       flushImgs();
     }
-    function flushAll() { flushPara(); list = null; listType = null; }
+    function flushAll() { flushPara(); list = null; }
     while (i < lines.length) {
       var line = lines[i];
       if ((m = /^\s*```\s*([\w+#.-]*)\s*$/.exec(line))) {
@@ -519,20 +519,26 @@
         i++; continue;
       }
       var ul = /^\s*[-*•]\s+(.*)$/.exec(line), ol = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
+      var ind = /^\s*/.exec(line)[0].replace(/	/g, "    ").length;
       if (ul || ol) {
         flushPara();
         var type = ul ? "ul" : "ol";
-        if (!list || listType !== type) {
-          list = document.createElement(type); listType = type;
-          if (ol && ol[1] !== "1") list.start = parseInt(ol[1], 10);
-          out.appendChild(list);
+        if (!list) stack = [];
+        while (stack.length > 1 && ind < stack[stack.length - 1].ind) stack.pop(); // back out of a sub-list
+        var top = stack[stack.length - 1], nested = top && ind >= top.ind + 2 && top.el.lastChild;
+        if (!top || nested || top.type !== type) {
+          var el2 = document.createElement(type);
+          if (ol && ol[1] !== "1") el2.start = parseInt(ol[1], 10);
+          if (nested) top.el.lastChild.appendChild(el2); else { out.appendChild(el2); stack.pop(); }
+          stack.push({ el: el2, type: type, ind: ind });
         }
+        list = stack[stack.length - 1].el;
         var li = document.createElement("li");
         addInline(li, ul ? ul[1] : ol[2]);
         list.appendChild(li);
         i++; continue;
       }
-      list = null; listType = null;
+      list = null;
       para.push(line); i++;
     }
     flushPara();

@@ -1751,3 +1751,9 @@ body.cloud-only #pills, body.cloud-only #pillHint { display: none !important; }
 .bubble .tbl th, .bubble .tbl td { padding: 8px 14px; text-align: left; vertical-align: top; }
 .bubble .tbl th { font-weight: 600; color: var(--hi); background: var(--raised); }
 .bubble .tbl td { border-top: 1px solid var(--line); }
+
+/* Polish 5: answer starts closer to your message (its hover buttons sit inside the gap), sub-lists, calmer inline code */
+#messages > .msg.user { margin-bottom: -22px; }
+.bubble li > :is(ul, ol) { margin-top: .4em; }
+.bubble li > ul { list-style-type: circle; }
+.msg.assistant .bubble :not(pre) > code { font-size: .88em; font-weight: 400; padding: 1px 5px; border-radius: 5px; }
