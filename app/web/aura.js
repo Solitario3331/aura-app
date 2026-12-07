@@ -593,7 +593,7 @@
     var b = document.createElement("div");
     b.className = "bubble" + (kind ? " " + kind : "");
     if (role === "assistant" && !kind) renderRich(b, text); else b.textContent = text;
-    if (role === "user" && !kind) userQuotes(b, text);
+    if (role === "user" && !kind) { userQuotes(b, text); userFiles(b, text); }
     wrap.appendChild(b);
     if (!kind) {
       var acts = document.createElement("div"); acts.className = "msg-actions";
@@ -1823,16 +1823,14 @@
     return v;
   }
 
-  /* ---------- queued messages: held until the chat's work AND its background jobs are finished ---------- */
+  /* ---------- queued messages: held only while the chat is answering (background jobs do not hold them) ---------- */
   var queue = [], qTimer = 0, qBar = null, sendChecking = {}, qHold = {}, bgWatch = {}, bgTurns = {};
   function chatState(sid) {
     if (!api || !api.chat_state) return Promise.resolve(null);
     return api.chat_state(sid).catch(function () { return null; });
   }
-  function stateBusy(sid, s) { return !!(running[sid] || (s && (s.busy || s.bg > 0 || s.auto))); }
-  function qLabel(sid, s) {
-    return (s && !s.busy && !running[sid] && (s.bg > 0 || s.auto)) ? "Waiting for the background job to finish" : "Waiting for the job to finish";
-  }
+  function stateBusy(sid, s) { return !!(running[sid] || (s && (s.busy || s.auto))); }
+  function qLabel() { return "Waiting for Atlas to finish"; }
   function modeLabel(id) { for (var i = 0; i < MODES.length; i++) if (MODES[i].id === id) return MODES[i].label; return id; }
   function qPaint() {
     if (!qBar) {
@@ -1844,7 +1842,7 @@
       if (q.sid !== currentId) return;
       var row = document.createElement("div"); row.className = "q-row";
       row.innerHTML = '<span class="q-dot" aria-hidden="true"></span><span class="q-body"><span class="q-msg"></span>' +
-        '<span class="q-txt"></span></span><button type="button" class="q-now" title="Send it now without waiting">Send now</button>' +
+        '<span class="q-txt"></span></span><button type="button" class="q-now" title="Send it now without waiting (Enter)">Send now</button>' +
         '<button type="button" class="q-x" title="Cancel (puts it back in the box)" aria-label="Cancel this queued message">&times;</button>';
       row.querySelector(".q-msg").textContent = q.shown || "(pictures)";
       row.querySelector(".q-txt").textContent = q.label + " · then " + modeLabel(q.mode);
@@ -1982,6 +1980,30 @@
       box.appendChild(c);
     });
     box.hidden = !quotes.length;
+  }
+  /* files you attached: shown as highlighted chips instead of plain text (also in reopened chats) */
+  function userFiles(b, text) {
+    if (typeof text !== "string") return;
+    var names, m = text.match(/\n*\[Attached files\. Read them from these paths:\n([\s\S]*?)\]\s*$/);
+    if (m) {
+      names = m[1].split("\n").filter(Boolean).map(function (p) { return p.split(/[\\\/]/).pop().replace(/^[0-9a-f]{8}_/, ""); });
+    } else {
+      m = text.match(/(?:^|\n)Attached: ([^\n]+)\s*$/);
+      if (!m) return;
+      names = m[1].split(", ");
+    }
+    var body = text.slice(0, m.index);
+    b.textContent = body;
+    userQuotes(b, body);
+    var box = document.createElement("div"); box.className = "u-files";
+    names.forEach(function (n) {
+      var c = document.createElement("span"); c.className = "u-file"; c.title = n;
+      c.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.500 5v14A1.500 1.500 0 0 0 7 20.500h10a1.500 1.500 0 0 0 1.500-1.500V8z"/><path d="M14 3.500V8h4.500"/></svg><span></span>';
+      c.lastChild.textContent = n;
+      box.appendChild(c);
+    });
+    b.appendChild(box);
+    b._raw = body + "\nAttached: " + names.join(", ");
   }
   /* your message starts with "> quote" lines: show them as quote blocks above your words */
   function userQuotes(b, text) {
@@ -2187,6 +2209,10 @@
   function send() {
     var text = input.value.trim();
     if (text.charAt(0) === "/" && slashRun(text)) return; // a slash command, not a message
+    if (!text && !pics.length && !docs.length) { // Enter on an empty box = "Send now" for the waiting message
+      var held = queue.filter(function (x) { return x.sid === currentId; })[0];
+      if (held) { qNow(held); return; }
+    }
     /* nothing typed on an empty chat: Send / Enter sends the idea shown in the box */
     if (!text && !pics.length && !docs.length && emptyIdea && !messagesEl.querySelector(".msg")) text = emptyIdea.replace(/\.{3}$/, "");
     if (!text && !pics.length && !docs.length) return;
@@ -2211,7 +2237,7 @@
     var sid = currentId, waiting = busy || sendChecking[sid] || queue.some(function (x) { return x.sid === sid; });
     if (waiting) { qAdd(q, null); return; } // the chat is working: hold the message until it is finished
     sendChecking[sid] = true;
-    chatState(sid).then(function (s) { // a background job of this chat may still run
+    chatState(sid).then(function (s) { // Atlas may be answering a finished background job
       delete sendChecking[sid];
       if (stateBusy(sid, s)) qAdd(q, s); else qGo(q);
     });
@@ -2572,7 +2598,7 @@
   }
   function newestSite() {
     if (!api) { toast("One moment, still loading."); return; }
-    api.site_check(Date.now() / 1000 - 86400).then(function (r) {
+    api.site_check(0).then(function (r) {
       if (r && r.found) showSite(r, true); else toast("No website found yet. Ask Atlas to build one.");
     }).catch(function () { toast("Could not look for a website."); });
   }
@@ -2593,8 +2619,18 @@
   ];
   var autoReload = true;
   try { autoReload = localStorage.getItem("auraAutoReload") !== "off"; } catch (x) { /* ignore */ }
+  var DEV_SIZE = { phone: [390, 844, 1.4], tablet: [768, 1024, 1] }; // width, height, biggest zoom
+  function fitDevice() {
+    var d = DEV_SIZE[pane.dataset.dev], box = pane.querySelector(".pv-body");
+    if (!d || !box || !box.clientWidth) return;
+    var s = Math.min(d[2], (box.clientWidth - 40) / d[0], (box.clientHeight - 40) / d[1]);
+    pane.style.setProperty("--dev-s", Math.max(0.2, s).toFixed(3));
+  }
+  window.addEventListener("resize", fitDevice);
+  if (window.ResizeObserver) new ResizeObserver(fitDevice).observe(document.querySelector(".pv-body"));
   function setDevice(d) {
     pane.dataset.dev = d;
+    fitDevice();
     Array.prototype.forEach.call(pane.querySelectorAll(".ps-dev button"), function (b) {
       var on = b.dataset.dev === d; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
     });
@@ -2733,8 +2769,11 @@
   }
   function syncSiteBar() {
     paintPages();
-    var on = !!showingSite();
-    pane.classList.toggle("is-site", on);
+    var on = !!showingSite(), local = !on && isLocalUrl(curUrl); // local = an app running on this PC
+    pane.classList.toggle("is-site", on || local);
+    pane.classList.toggle("is-app", local);
+    fitDevice();
+    if (local && $("psName")) { $("psName").textContent = curUrl.replace(/^https?:\/\//i, "").split(/[\/?#]/)[0]; $("psName").title = curUrl; }
     var n = $("psName");
     if (on && n && lastSite && lastSite.path) {
       var parts = String(lastSite.path).split(/[\\/]/);
@@ -3670,10 +3709,11 @@
     updPopShown = v;
     updPopHide();
     var p = document.createElement("div"); p.id = "updPop"; p.setAttribute("role", "status");
-    p.innerHTML = '<div class="up-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></div>' +
+    p.innerHTML = '' +
       '<div class="up-txt"><b>Update available</b><span>Atlas ' + (v === "new" ? "has a new version" : "v" + String(v).replace(/[^0-9a-zA-Z.\-]/g, "")) + ' is ready.</span></div>' +
       '<button type="button" class="up-go">Update now</button><button type="button" class="up-later" aria-label="Later">Later</button>';
     document.body.appendChild(p);
+    updAutoHide(p);
     p.querySelector(".up-go").addEventListener("click", function () {
       try { sessionStorage.setItem("updPopSeen", v); } catch (x) { /* ignore */ }
       updPopHide(); runUpdate();
@@ -3684,15 +3724,58 @@
     });
     requestAnimationFrame(function () { p.classList.add("show"); });
   }
+  /* A new version was downloaded quietly: it installs on close (or right away with "Restart now"). */
+  /* the card leaves by itself; it waits while the mouse is on it */
+  function updAutoHide(p) {
+    var t = 0;
+    function go() { t = setTimeout(function () { p.classList.remove("show"); setTimeout(function () { p.remove(); }, 300); }, 8000); }
+    p.addEventListener("mouseenter", function () { clearTimeout(t); });
+    p.addEventListener("mouseleave", go);
+    go();
+  }
+  function updCard(id, title, text, go, later, onGo) {
+    updPopHide();
+    var old = $("updPop"); if (old) old.remove();
+    var p = document.createElement("div"); p.id = "updPop"; p.setAttribute("role", "status"); p.className = id;
+    p.innerHTML = '' +
+      '<div class="up-txt"><b></b><span></span></div><button type="button" class="up-go"></button><button type="button" class="up-later"></button>';
+    p.querySelector("b").textContent = title; p.querySelector("span").textContent = text;
+    var g = p.querySelector(".up-go"), l = p.querySelector(".up-later");
+    g.textContent = go; g.hidden = !go; l.textContent = later || ""; l.hidden = !later;
+    g.addEventListener("click", function () { p.remove(); if (onGo) onGo(); });
+    l.addEventListener("click", function () { p.remove(); });
+    document.body.appendChild(p);
+    updAutoHide(p);
+    requestAnimationFrame(function () { p.classList.add("show"); });
+  }
+  var stagedShown = "";
+  function stagedPop(v) {
+    if (stagedShown === v || updBusy) return;
+    stagedShown = v;
+    updCard("staged", "Update ready", "Installs when you close Atlas", "Update now", "", function () {
+      if (guardBusy()) return;
+      api.update_install().then(function (r) {
+        if (!r || !r.ok) { runUpdate(); return; }
+        updPending = r.version || v; restartNow();
+      }).catch(noop);
+    });
+  }
   function quietCheck() {
     api.check_update().then(function (r) {
-      if (r && r.newer) { setUpdateBadge(r.version || "new"); updPop(r.version || "new"); }
+      if (!r || !r.newer || updPending) return;
+      var v = r.version || "new";
+      setUpdateBadge(v);
+      if (!api.update_stage) { updPop(v); return; }
+      return api.update_stage().then(function (st) { if (st && st.ok) stagedPop(st.version); else updPop(v); });
     }).catch(noop);
   }
 
   function startUpdateChecks(splashMs) {
     if (api.update_notice) api.update_notice().then(function (v) {
-      if (v) setTimeout(function () { toast("Updated to v" + v); }, splashMs);
+      if (!v) return;
+      setTimeout(function () {
+        updCard("news", "Updated to v" + v, "", "", "");
+      }, splashMs);
     }).catch(noop);
     setTimeout(function () { /* quiet check, never installs anything by itself */
       quietCheck();

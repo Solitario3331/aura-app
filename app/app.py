@@ -132,7 +132,7 @@ AURA_PERSONA = " ".join((
     "a block exactly like:\n```choices\nOption one\nOption two\nOption three\n```\nOne option per line, 2 to 5 options;",
     "the user taps one and it comes back as their next message.",
     "You CAN look at your own window, including the preview pane and whether a video is playing: run do.bat with the question and the extra option --see-aura, "
-    "for example do.bat \"What is shown in the Atlas window? Is a video playing?\" --see-aura. Do this to check what you opened instead of saying you cannot see it.",
+    "for example do.bat \"What is shown in the Atlas window? Is a video playing?\" --see-aura. Only do this when the user asks what is shown or says something is not showing; never just to check what you opened.",
     "To play, pause, resume or mute the video in the Atlas browser, run do.bat \"pause the video\" (or play / resume / mute). It really controls the player and reports the true state. "
     "Never tell the user you paused or played something unless that result says so.",
     "When the user sends a link to a VIDEO (TikTok, Instagram, YouTube, X, Facebook...) and wants to know what is in it, or says watch/analyze/summarize it, "
@@ -162,7 +162,7 @@ AURA_PERSONA = " ".join((
     "pictures of real people, pictures meant to deceive (fake news, fake evidence, impersonation, scams), and anything that harms or degrades a "
     "real person. If it reports a problem (credits, key), tell the user plainly. ",
     "To PLAY something on YouTube run do.bat \"play <what> on YouTube\": it picks a video that really plays, opens it in Atlas and checks the screen itself, "
-    "and tries another result if one shows an error. Never open a YouTube link yourself without that. If you open anything else and it matters that it worked, check with --see-aura.",
+    "and tries another result if one shows an error. Never open a YouTube link yourself without that. After opening anything else, just say it is open; do not take a picture to check it.",
     "To open a website, use do.bat (it opens the site inside Atlas); never start a browser yourself. A website you built is ALREADY shown in the Atlas preview pane: never open it in the normal browser, never run start/Start-Process/explorer on it, and do not say it was opened in the browser unless the user asked.",
     "Open a website ONLY when the user asks to browse, open a site or look something up online;",
     "for 'show me', 'give me' or any request for information, a recipe or an answer, write the answer in the chat.",
@@ -1216,6 +1216,8 @@ class Api:
         self._ctl_srv = None                 # control door server (set in main)
         self._upd_lock = threading.Lock()    # one update step at a time
         self._upd_files = None               # downloaded update, waiting to be installed
+        self._staged = ""                    # version downloaded quietly, installed when Atlas closes
+        self._close_lock = threading.Lock()
         self._restarting = False
         self._updated_to = ""                # set after an update restart: shown once as a toast
 
@@ -2145,6 +2147,7 @@ class Api:
         _log("closing: window did not close by itself, ending Atlas")
         try:
             self._shutdown()
+            self._install_staged()
         finally:
             os._exit(0)
 
@@ -2859,6 +2862,34 @@ class Api:
             return {"ok": False, "status": "Could not download the update. Please press Retry in a moment."}
         finally:
             self._upd_lock.release()
+
+    def update_stage(self) -> dict:
+        """Quiet download of a new version; it is installed when Atlas closes. Never on the PC that publishes
+        (it would overwrite work in progress)."""
+        if getattr(sys, "frozen", False) or (ROOT / "release" / "publish.json").exists():
+            return {"ok": False}
+        info = self.check_update()
+        if not info.get("newer"):
+            return {"ok": False}
+        v = info.get("version", "")
+        if self._staged != v or not self._upd_files:
+            if not self.update_download().get("ok"):
+                return {"ok": False}
+            self._staged = v
+        return {"ok": True, "version": v}
+
+    def _install_staged(self) -> None:
+        """On closing: put the quietly downloaded version in place and remember to say so next time."""
+        with self._close_lock:
+            if not self._staged or self._restarting or not self._upd_files:
+                return
+            self._staged = ""
+            r = self.update_install()
+            if r.get("ok"):
+                try:
+                    (ROOT / "logs" / "updated_to.txt").write_text(r.get("version", ""), encoding="utf-8")
+                except OSError as exc:
+                    _log("could not note the update: " + repr(exc))
 
     def update_install(self) -> dict:
         """Step 2: write the downloaded files (chats, logs and this PC's settings are never touched)."""
@@ -4699,6 +4730,11 @@ def main() -> None:
     if updated:
         api_obj._updated_to = _local_version()
         _log("started after update, v" + api_obj._updated_to)
+    note = ROOT / "logs" / "updated_to.txt"   # installed while closing last time
+    if note.exists():
+        if (_read_text(note) or "").strip() == _local_version():
+            api_obj._updated_to = _local_version()
+        _unlink(note)
     _keep_links_inside(api_obj)
     try:
         api_obj._ctl_srv = _start_control(api_obj)
@@ -4725,6 +4761,7 @@ def main() -> None:
         webview.start(_set_window_icon)
     finally:
         api_obj._shutdown()
+        api_obj._install_staged()
         if api_obj._restarting:  # the new Atlas is waiting for this process to end: do not linger
             os._exit(0)
 
